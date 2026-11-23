@@ -1212,11 +1212,16 @@ def test_worktree_gates_refuse_a_worktree_changed_outside_its_named_files(
 
 @pytest.mark.parametrize('mode', ['--compare', '--remove'])
 @pytest.mark.parametrize('named', [True, False], ids=['named', 'unnamed'])
-def test_worktree_gates_refuse_an_edit_that_git_normalizes_away(tmp_path, repo, monkeypatch, capsys, mode, named):
-    """A CRLF edit to an LF script is a change on disk, though git's eol attribute maps it to the same blob."""
-    name = 'helper.sh'
+@pytest.mark.parametrize('name', ['helper.sh', 'helper\r.sh'], ids=['plain', 'carriage-return'])
+def test_worktree_gates_refuse_an_edit_that_git_normalizes_away(
+    tmp_path, repo, monkeypatch, capsys, mode, named, name,
+):
+    """A CRLF edit to an LF script is a change on disk, though git's eol attribute maps it to the same blob.
+
+    Git allows a carriage return in a path name, and the scan must still find that file.
+    """
     script = b'#!/bin/bash\nexit 0\n'
-    (repo / '.gitattributes').write_text('helper.sh text eol=lf\n', encoding='utf-8')
+    (repo / '.gitattributes').write_text('*.sh text eol=lf\n', encoding='utf-8')
     (repo / name).write_bytes(script)
     git(repo, 'add', '.gitattributes', name)
     git(repo, 'commit', '-q', '-m', 'Track the script with LF')
@@ -1227,7 +1232,7 @@ def test_worktree_gates_refuse_an_edit_that_git_normalizes_away(tmp_path, repo, 
     # Precondition: git sees no change, so only the working bytes can reveal the edit.
     assert git(worktree, 'hash-object', f'--path={name}', name) == git(worktree, 'rev-parse', f'HEAD:{name}')
     assert worktree_gates.main([str(worktree), mode, '--repo', str(repo)]) == 2
-    assert f"changed after the freeze in ['{name}']" in capsys.readouterr().err
+    assert f'changed after the freeze in {[name]!r}' in capsys.readouterr().err
     assert (worktree / name).read_bytes() == script.replace(b'\n', b'\r\n')
 
 

@@ -105,9 +105,13 @@ def freeze(repo: Path, worktree: Path, files: list[str]) -> None:
 
 
 def _git(root: Path, *arguments: str, env: dict[str, str] | None = None) -> str:
-    """Return the output of a git command run in ``root``; pathspecs are taken literally."""
+    """Return the output of a git command run in ``root``; pathspecs are taken literally.
+
+    The output is decoded from bytes, not read as text: text mode translates a carriage return, which git
+    allows in a path name, into a newline, and the path would then name no file.
+    """
     command = ['git', '--literal-pathspecs', '-C', str(root), *arguments]
-    return subprocess.run(command, check=True, capture_output=True, text=True, env=env).stdout
+    return os.fsdecode(subprocess.run(command, check=True, capture_output=True, env=env).stdout)
 
 
 def reviewed_content(worktree: Path) -> tuple[str, list[str]]:
