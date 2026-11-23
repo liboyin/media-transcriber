@@ -43,7 +43,7 @@ def setup(run_shell_script):
     link = workspace / 'agent-workflow-common'
     scripts = runner.cwd / '.devcontainer'
     scripts.mkdir()
-    for name in ('setup-agent-tools.sh', 'postCreateCommand.sh'):
+    for name in ('setup-agent-tools.sh', 'setup-github-ssh.sh', 'postCreateCommand.sh'):
         shutil.copy2(DEVCONTAINER / name, scripts / name)
     bin_dir = runner.cwd / 'bin'
     bin_dir.mkdir()
@@ -57,6 +57,8 @@ def setup(run_shell_script):
         f'printf "%s\\n" "$*" >> {shlex.quote(str(calls))}\n'
         'if [ "$1" = clone ]; then\n'
         '  [ -z "${REQUIRE_CHOWN_LOG:-}" ] || [ -s "$REQUIRE_CHOWN_LOG" ] || exit 92\n'
+        # The SSH clone would prompt, or fail non-interactively, without GitHub's host keys.
+        '  [ -z "${REQUIRE_KNOWN_HOSTS:-}" ] || [ -s "$REQUIRE_KNOWN_HOSTS" ] || exit 93\n'
         f'  [ "$2" = {shlex.quote(ORIGIN)} ] || exit 91\n'
         '  [ "${CLONE_STATUS:-0}" = 0 ] || exit "$CLONE_STATUS"\n'
         f'  exec {shlex.quote(real_git)} clone {shlex.quote(str(seed))} "$3"\n'
@@ -162,9 +164,17 @@ def test_missing_tool_stops_setup_without_repairing_the_checkout(setup):
     assert not (checkout / 'tools/snapshot.py').exists()
 
 
-def test_post_create_initializes_tools_after_nonrecursive_workspace_chown(setup):
-    """The creation hook uses the persistent path and changes only the workspace parent's ownership."""
-    runner, checkout, link, scripts, bin_dir, _ = setup
+def run_hook(setup, *, meta_status=0):
+    """Run the creation hook with stubs for every installer, and curl serving owned GitHub metadata.
+
+    Args:
+        setup: The ``setup`` fixture's values.
+        meta_status: curl's exit status after it has printed valid metadata, as when a transfer fails late.
+
+    Returns:
+        The completed hook and the file that records each sudo call.
+    """
+    runner, _, link, scripts, bin_dir, _ = setup
     hook = scripts / 'postCreateCommand.sh'
     # Relocate the sole absolute workspace path before any shell command can run.
     hook.write_text(hook.read_text().replace('/workspaces', str(link.parent)))
@@ -172,8 +182,7 @@ def test_post_create_initializes_tools_after_nonrecursive_workspace_chown(setup)
     stubs = {
         'uv': 'exit 0\n',
         'sudo': f'printf "%s\\n" "$*" >> {shlex.quote(str(sudo_calls))}\n',
-        'curl': 'case "$*" in *api.github.com/meta*) echo \'{"ssh_keys":["owned-key"]}\';; esac\n',
-        'codex': f'test -f {shlex.quote(str(link / "tools/check_docs.py"))}\n',
+        'curl': 'case "$*" in *api.github.com/meta*) echo \'{"ssh_keys":["owned-key"]}\'; exit "$META_STATUS";; esac\n',
     }
     for name, body in stubs.items():
         stub = bin_dir / name
@@ -183,12 +192,30 @@ def test_post_create_initializes_tools_after_nonrecursive_workspace_chown(setup)
         'CLAUDE_CONFIG_DIR': str(runner.home / 'persist/claude'),
         'CODEX_HOME': str(runner.home / 'persist/codex'),
         'REQUIRE_CHOWN_LOG': str(sudo_calls),
+        'REQUIRE_KNOWN_HOSTS': str(runner.home / '.ssh/known_hosts'),
         'GIT_CONFIG_NOSYSTEM': '1',
+        'META_STATUS': str(meta_status),
     })
+    return result, sudo_calls
+
+
+def test_post_create_initializes_tools_after_nonrecursive_workspace_chown(setup):
+    """The creation hook records host keys and changes only the workspace parent's ownership before the clone."""
+    runner, checkout, link, _, _, _ = setup
+    result, sudo_calls = run_hook(setup)
     assert result.returncode == 0, result.stderr
     assert sudo_calls.read_text().splitlines() == [f'chown ubuntu:ubuntu {link.parent}']
     assert link.is_symlink() and link.resolve() == checkout
     assert (runner.home / '.ssh/known_hosts').read_text() == 'github.com owned-key\n'
+
+
+def test_post_create_stops_when_the_host_key_fetch_fails(setup):
+    """A failed metadata transfer stops the hook before it changes ownership or clones, even after valid output."""
+    _, checkout, link, _, _, calls = setup
+    result, sudo_calls = run_hook(setup, meta_status=22)
+    assert result.returncode == 22
+    assert not sudo_calls.exists() and not calls.exists()
+    assert not checkout.exists() and not link.is_symlink()
 
 
 def test_devcontainer_uses_the_hook_without_a_shared_tools_bind_mount():

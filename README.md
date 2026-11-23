@@ -33,9 +33,9 @@ Open the repository in VS Code and reopen it in the Dev Container (`.devcontaine
 **The creation hook.** The hook installs no Python packages. It does these steps:
 
 1. It checks offline that `uv.lock` still matches `pyproject.toml`, and it fails if they differ. It never rewrites the lock.
-2. It fetches GitHub's SSH host keys over HTTPS from `api.github.com/meta` and writes them to `~/.ssh/known_hosts`.
-3. It sets up the [shared tools](#shared-tools).
-4. It installs Claude Code and standalone Codex with their native installers, and it verifies `codex --version`.
+2. It runs `.devcontainer/setup-github-ssh.sh`, which fetches GitHub's SSH host keys over HTTPS from `api.github.com/meta` and writes them to `~/.ssh/known_hosts`.
+3. It sets up the [shared tools](#shared-tools). Their SSH clone needs the host keys from step 2.
+4. It installs Claude Code and standalone Codex with their native installers.
 
 Sign in with `codex login` before you use the direct CLI review. [The review skill](.agents/skills/adversarial-review/SKILL.md#reviewer-session) owns the dispatch.
 
@@ -141,7 +141,7 @@ ruff check .
 
 - `check-coverage.sh` runs pytest. It requires at least 80% statement coverage and branch coverage, for every measured file and for the project.
 - Run it from the repository root.
-- It refuses to run unless `media_transcriber` resolves to this tree's package.
+- It refuses to run unless `media_transcriber` resolves to this tree's package. A package directory that is a symlink must also resolve inside the working directory.
 - It also refuses to run unless `python3` matches the version that `.python-version` pins. A pin of `3.14` accepts any 3.14.x.
 - Without that check, a dev container built before a Python upgrade would pass the suite on its old interpreter. Rebuild the container when the check fails.
 - `COVERAGE_THRESHOLD` overrides the script's threshold with a number from 0 to 100 inclusive. An empty value keeps 80.

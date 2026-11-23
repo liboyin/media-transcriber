@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Run tests, with or without mutants, against an isolated scratch copy of the repository's candidate.
+r"""Run tests, with or without mutants, against an isolated scratch copy of the repository's candidate.
 
 Every scratch run of the review goes through this tool. Give it a mutants file to run mutants, or
 ``--tests`` to run tests against the unmutated copy. ``--add SOURCE=PATH`` puts a probe file, such as
 a new test, into the copy, so that a probe never needs a write to the repository.
 
 A mutants file is a Python file defining ``MUTANTS``, a list of tuples:
-``(name, invariant, root-relative path, old text, new text, [pytest arguments])``. Each mutant's
+``(name, invariant, root-relative path, old text, new text, [pytest arguments])``. The old and new
+text match the file's bytes literally, line endings included, so a multiline snippet for a CRLF file
+spells each line ending as ``\r\n``. Each mutant's
 pytest arguments are the narrowest tests that observe its invariant, run in a fresh process with
 every path, the home directory and the temporary directory inside the copy. The copy holds the
 tracked files and only the untracked files named with ``--untracked``. A plugin outside the copy
@@ -25,6 +27,7 @@ import importlib.util
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -158,10 +161,13 @@ def copy_candidate(repo: Path, tree: Path, names: list[str]) -> None:
     """Copy the named files into ``tree``, keeping modes and recreating repository-relative symlinks.
 
     ``follow_symlinks=False`` protects only the final path component, so symlinked parents are refused.
+    Each copied link is checked again in the copy, once every file is in place: a relative link with
+    more ``..`` components than its depth stops at ``/`` in the repository but not in the deeper copy,
+    so it could resolve inside the repository and still lead from the copy back to the original.
 
     Raises:
-        ValueError: If a path lies below a symlink, or a symlink is absolute or leaves the repository;
-            the copy could not contain either.
+        ValueError: If a path lies below a symlink, or a symlink is absolute or leaves the repository
+            or the copy; the copy could not contain either.
     """
     for name in names:
         if any((repo / parent).is_symlink() for parent in PurePosixPath(name).parents):
@@ -172,6 +178,60 @@ def copy_candidate(repo: Path, tree: Path, names: list[str]) -> None:
         target = tree / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target, follow_symlinks=False)
+    root = tree.resolve()
+    for name in names:
+        if (tree / name).is_symlink() and not (tree / name).resolve().is_relative_to(root):
+            raise ValueError(f'{name} is a symlink out of the copy')
+
+
+def mutation_target(tree: Path, name: str) -> Path:
+    """Return the file in the copy that a mutant of ``name`` changes.
+
+    Raises:
+        ValueError: If the path is absolute, climbs out of the copy, lies below a symlink or is a
+            symlink, so that a mutant could read or write a file outside the copy.
+    """
+    path = PurePosixPath(name)
+    if path.is_absolute() or '..' in path.parts:
+        raise ValueError(f'{name} is not a relative path inside the copy')
+    if any((tree / parent).is_symlink() for parent in path.parents) or (tree / name).is_symlink():
+        raise ValueError(f'{name} is or lies below a symlink in the copy')
+    return tree / name
+
+
+def _target_state(file: Path) -> tuple[str, int] | None:
+    """Return a mutation target's text, with its line endings untranslated, and mode, or None if it is no longer a file.
+
+    ``newline=''`` here and in ``replace_text`` keeps CRLF endings, so a mutant changes only its own text.
+    """
+    if not file.is_file():
+        return None
+    with file.open(encoding='utf-8', newline='') as handle:
+        return handle.read(), stat.S_IMODE(file.stat().st_mode)
+
+
+def replace_text(tree: Path, name: str, text: str, mode: int) -> None:
+    """Replace a file in the copy with a new file holding ``text`` and ``mode``, never writing through it.
+
+    A test may have replaced the file with a symlink or a hard link to a file outside the copy, so the
+    text goes to a new file in the same directory, which then replaces the path atomically. The old
+    inode, wherever else it is linked, keeps its content.
+
+    Raises:
+        ValueError: If a parent is a symlink, so that the path no longer leads into the copy.
+    """
+    if any((tree / parent).is_symlink() for parent in PurePosixPath(name).parents):
+        raise ValueError(f'{name}: a parent became a symlink during the run, so the copy cannot be restored')
+    target = tree / name
+    descriptor, temporary = tempfile.mkstemp(dir=target.parent, prefix='.mutate-')
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='') as handle:
+            handle.write(text)
+        os.chmod(temporary, mode)
+        os.replace(temporary, target)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def parse_additions(values: list[str]) -> list[tuple[Path, str]]:
@@ -212,12 +272,19 @@ def add_file(tree: Path, source: Path, name: str) -> str:
 
 
 def candidate_digest(tree: Path, names: list[str]) -> str:
-    """Return a SHA-256 of the copy's paths and contents, which identifies the tested candidate."""
+    """Return a SHA-256 of the copy's paths, kinds, modes and contents, which identifies the tested candidate.
+
+    Each field is prefixed with its length, so no two different candidates share an encoding.
+    """
     digest = hashlib.sha256()
     for name in names:
         path = tree / name
-        content = os.fsencode(path.readlink()) if path.is_symlink() else path.read_bytes()
-        digest.update(name.encode() + b'\0' + content)
+        if path.is_symlink():
+            kind, content = b'link', os.fsencode(path.readlink())
+        else:
+            kind, content = b'file %o' % stat.S_IMODE(path.stat().st_mode), path.read_bytes()
+        for field in (os.fsencode(name), kind, content):
+            digest.update(b'%d:' % len(field) + field)
     return digest.hexdigest()
 
 
@@ -252,6 +319,7 @@ def run_tests(tree: Path, owned: Path, plugin: Path, repo: Path, tests: list[str
     try:
         done = subprocess.run(
             command, cwd=tree, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+            check=False,
         )
     except subprocess.TimeoutExpired:
         return Run(None, f'timed out after {timeout:g} s', None, ())
@@ -351,12 +419,19 @@ def run_mutants(
     Evidence is appended as each mutant finishes, so an interrupted batch keeps what it produced.
 
     Raises:
-        ValueError: If a mutant's old text does not occur exactly once, or the baseline fails.
+        ValueError: If a mutant's target is not a regular file or its old text does not occur exactly once,
+            the baseline fails, or a test changed a target's text or mode, so that the next mutant would
+            not apply to the candidate.
     """
     with scratch_copy(repo, untracked, additions) as scratch:
         tree = scratch.tree
+        candidate: dict[str, tuple[str, int]] = {}
         for mutant in mutants:
-            count = (tree / mutant.path).read_text(encoding='utf-8').count(mutant.old)
+            state = _target_state(mutation_target(tree, mutant.path))
+            if state is None:
+                raise ValueError(f'{mutant.name}: {mutant.path} is not a regular file in the copy')
+            candidate[mutant.path] = state
+            count = state[0].count(mutant.old)
             if count != 1:
                 raise ValueError(f'{mutant.name}: the old text occurs {count} times in {mutant.path}')
         selected = sorted({test for mutant in mutants for test in mutant.tests})
@@ -374,13 +449,19 @@ def run_mutants(
         )
         not_killed = 0
         for mutant in mutants:
-            file = tree / mutant.path
-            original = file.read_text(encoding='utf-8')
-            file.write_text(original.replace(mutant.old, mutant.new), encoding='utf-8')
+            original, mode = candidate[mutant.path]
+            # A test may have rewritten the target in an earlier run; the mutant could then miss its old text
+            # and a failure caused by the rewrite would count as a kill of a mutant that was never applied.
+            if _target_state(mutation_target(tree, mutant.path)) != (original, mode):
+                raise ValueError(
+                    f'{mutant.name}: a test changed {mutant.path} in the copy, so the mutant would not apply to '
+                    'the candidate. Make the selected tests leave the copy unchanged.',
+                )
+            replace_text(tree, mutant.path, original.replace(mutant.old, mutant.new), mode)
             try:
                 run = run_tests(tree, scratch.owned, scratch.plugin, repo, mutant.tests, timeout)
             finally:
-                file.write_text(original, encoding='utf-8')
+                replace_text(tree, mutant.path, original, mode)
             result = verdict(run)
             not_killed += result != 'KILLED'
             report = '\n  '.join((
