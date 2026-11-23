@@ -5,6 +5,7 @@ import json
 import os
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1138,6 +1139,7 @@ def test_worktree_gates_refuse_a_worktree_without_a_freeze_record(tmp_path, repo
 
 @pytest.mark.parametrize('content', [
     '[]', '{"files": {}}', '{"head": "0"}', 'not json', '{"head": "%(head)s", "files": null}',
+    '{"head": "%(head)s", "files": {}}',
 ])
 def test_worktree_gates_refuse_a_freeze_record_they_cannot_read(tmp_path, repo, monkeypatch, capsys, content):
     """A record from another version or a damaged one is a clean refusal, and the worktree is kept."""
@@ -1206,6 +1208,41 @@ def test_worktree_gates_refuse_a_worktree_changed_outside_its_named_files(
     assert worktree_gates.main([str(worktree), mode, '--repo', str(repo)]) == 2
     assert expected in capsys.readouterr().err
     assert str(worktree) in git(repo, 'worktree', 'list')
+
+
+@pytest.mark.parametrize('mode', ['--compare', '--remove'])
+@pytest.mark.parametrize('named', [True, False], ids=['named', 'unnamed'])
+def test_worktree_gates_refuse_an_edit_that_git_normalizes_away(tmp_path, repo, monkeypatch, capsys, mode, named):
+    """A CRLF edit to an LF script is a change on disk, though git's eol attribute maps it to the same blob."""
+    name = 'helper.sh'
+    script = b'#!/bin/bash\nexit 0\n'
+    (repo / '.gitattributes').write_text('helper.sh text eol=lf\n', encoding='utf-8')
+    (repo / name).write_bytes(script)
+    git(repo, 'add', '.gitattributes', name)
+    git(repo, 'commit', '-q', '-m', 'Track the script with LF')
+    gate_stubs(repo, monkeypatch, tmp_path)
+    worktree = (tmp_path / 'wt').resolve()
+    assert worktree_gates.main([str(worktree), CALC, *([name] if named else []), '--repo', str(repo)]) == 0
+    (worktree / name).write_bytes(script.replace(b'\n', b'\r\n'))
+    # Precondition: git sees no change, so only the working bytes can reveal the edit.
+    assert git(worktree, 'hash-object', f'--path={name}', name) == git(worktree, 'rev-parse', f'HEAD:{name}')
+    assert worktree_gates.main([str(worktree), mode, '--repo', str(repo)]) == 2
+    assert f"changed after the freeze in ['{name}']" in capsys.readouterr().err
+    assert (worktree / name).read_bytes() == script.replace(b'\n', b'\r\n')
+
+
+def test_worktree_gates_never_read_an_unnamed_path_through_a_symlinked_parent(tmp_path, repo, monkeypatch, capsys):
+    """An unnamed directory swapped for a link to an identical copy outside is refused before anything is read."""
+    gate_stubs(repo, monkeypatch, tmp_path)
+    (repo / CALC).write_text('def add(a, b):\n    return b + a\n', encoding='utf-8')
+    worktree = (tmp_path / 'wt').resolve()
+    assert worktree_gates.main([str(worktree), CALC, '--repo', str(repo)]) == 0
+    outside = tmp_path / 'outside-tests'
+    shutil.copytree(worktree / 'tests', outside)
+    shutil.rmtree(worktree / 'tests')
+    (worktree / 'tests').symlink_to(outside)
+    assert worktree_gates.main([str(worktree), '--compare', '--repo', str(repo)]) == 2
+    assert 'tests/test_calc.py lies below a symlink' in capsys.readouterr().err
 
 
 def test_worktree_gates_report_a_path_that_is_not_a_worktree(tmp_path, repo, capsys):

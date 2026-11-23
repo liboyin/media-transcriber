@@ -14,11 +14,12 @@ refuses; ``--remove`` forces the removal only after that check. ``--changed PATH
 file that is expected to differ, such as a task record that gained its results after the review;
 both modes skip it.
 
-Freezing records the worktree's ``HEAD`` and each named path with its fingerprint in the worktree's own
-git directory. Both modes refuse a worktree whose ``HEAD`` moved, whose named files no longer match that
-record, or that changed a path outside them, and ``--remove`` also refuses a worktree whose index
-stages anything, so a change made in the worktree after the freeze is never compared away or
-discarded unseen.
+Freezing records the worktree's ``HEAD``, each named path, and every path that git does not ignore,
+each with the fingerprint of its working bytes, in the worktree's own git directory. Both modes refuse
+a worktree whose ``HEAD`` moved, whose named files no longer match that record, or that changed a path
+outside them, and ``--remove`` also refuses a worktree whose index stages anything, so a change made in
+the worktree after the freeze is never compared away or discarded unseen. Working bytes, not git's
+view, decide: a line-ending change that ``text eol=lf`` normalizes away is still a change.
 """
 
 import argparse
@@ -98,6 +99,7 @@ def freeze(repo: Path, worktree: Path, files: list[str]) -> None:
     record = {
         'head': _git(worktree, 'rev-parse', 'HEAD').strip(),
         'files': {name: _recorded(worktree / name) for name in files},
+        'paths': _working_paths(worktree),
     }
     _manifest_path(worktree).write_text(json.dumps(record, indent=1, sort_keys=True), encoding='utf-8')
 
@@ -140,6 +142,22 @@ def _recorded(path: Path) -> list[str] | None:
     return None if fingerprint is None else [fingerprint[0], hashlib.sha256(fingerprint[1]).hexdigest()]
 
 
+def _working_paths(worktree: Path) -> dict[str, list[str] | None]:
+    """Return the fingerprint of every tracked or untracked path that git does not ignore, as it is on disk.
+
+    Git's own view cannot stand in for this: its clean filters and ``eol`` attributes can map an edited file
+    to an unchanged blob, and a forced removal would then discard the edit. A deleted tracked file maps to
+    None.
+
+    Raises:
+        ValueError: If a path lies below a symlink, so its bytes could come from outside the worktree.
+    """
+    listed = _git(worktree, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
+    names = sorted({name for name in listed.split('\0') if name})
+    _refuse_symlinked_parents(worktree, names)
+    return {name: _recorded(worktree / name) for name in names}
+
+
 def _manifest_path(worktree: Path) -> Path:
     """Return where the freeze record of a worktree lives: its own git directory, outside its files."""
     return Path(_git(worktree, 'rev-parse', '--absolute-git-dir').strip()) / MANIFEST
@@ -149,15 +167,17 @@ def reviewed_names(worktree: Path, changed: frozenset[str]) -> tuple[str, list[s
     """Return the reviewed tree and the paths named at the freeze, less ``changed``, after checking the worktree.
 
     Raises:
-        ValueError: If the worktree has no readable freeze record, its ``HEAD`` moved, a named path lies below a
+        ValueError: If the worktree has no readable freeze record, its ``HEAD`` moved, a path lies below a
             symlink in it, a named file no longer matches its recorded fingerprint, or a path that was
-            not named differs from ``HEAD``.
+            not named differs from ``HEAD`` or from its working bytes at the freeze.
     """
     path = _manifest_path(worktree)
     if not path.is_file():
         raise ValueError(f'{worktree} has no freeze record; only a worktree that this tool froze can be used')
     record = json.loads(path.read_text(encoding='utf-8'))
-    valid = isinstance(record, dict) and isinstance(record.get('head'), str) and isinstance(record.get('files'), dict)
+    valid = isinstance(record, dict) and isinstance(record.get('head'), str) and all(
+        isinstance(record.get(key), dict) for key in ('files', 'paths')
+    )
     # The freeze stores only canonical relative paths; any other key could make the checks read outside the worktree.
     if valid and not all(_canonical(name) for name in record['files']):
         valid = False
@@ -171,7 +191,12 @@ def reviewed_names(worktree: Path, changed: frozenset[str]) -> tuple[str, list[s
     _refuse_symlinked_parents(worktree, names)
     tree, differing = reviewed_content(worktree)
     drifted = [name for name in names if _recorded(worktree / name) != files[name]]
-    drifted += sorted(set(differing) - set(files))
+    frozen, current = record['paths'], _working_paths(worktree)
+    drifted += sorted(
+        name for name in set(frozen) | set(current)
+        if name not in files and (name not in frozen or name not in current or frozen[name] != current[name])
+    )
+    drifted += sorted(set(differing) - set(files) - set(drifted))
     if drifted:
         raise ValueError(f'the frozen worktree changed after the freeze in {drifted}')
     return tree, [name for name in names if name not in changed]
