@@ -73,11 +73,21 @@ def test_post_create_stops_when_the_host_key_fetch_fails(hook):
     assert [line.split()[0] for line in calls.read_text().splitlines()] == ['uv', 'curl']
 
 
-def test_devcontainer_mounts_no_host_data():
-    """Only the workspace, Git config and named dev volumes are mounted; real data is host-check only (DESIGN 9)."""
+def devcontainer_config():
+    """Return ``devcontainer.json`` parsed as JSON, without its whole-line ``//`` comments."""
     text = '\n'.join(line for line in (DEVCONTAINER / 'devcontainer.json').read_text().splitlines()
                      if not line.lstrip().startswith('//'))
-    sources = sorted(mount.split(',')[0] for mount in json.loads(text)['mounts'])
+    return json.loads(text)
+
+
+def test_devcontainer_runs_the_creation_hook():
+    """A new container runs the creation hook, which records the host keys and installs the agents."""
+    assert devcontainer_config()['postCreateCommand'].endswith('&& ./.devcontainer/postCreateCommand.sh')
+
+
+def test_devcontainer_mounts_no_host_data():
+    """Only the workspace, Git config and named dev volumes are mounted; real data is host-check only (DESIGN 9)."""
+    sources = sorted(mount.split(',')[0] for mount in devcontainer_config()['mounts'])
     assert sources == ['source=${localEnv:HOME}/.gitconfig', 'source=${localWorkspaceFolder}']
     compose = (DEVCONTAINER / 'docker-compose.devcontainer.yaml').read_text().splitlines()
     entries = [line.strip() for line in compose if line.lstrip().startswith('- ')]
