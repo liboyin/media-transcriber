@@ -1,4 +1,5 @@
 {
+  "package": "media_transcriber",
   "check_docs": {
     "changed_lines_only": [
       "DESIGN.md",
@@ -11,5 +12,95 @@
     "model": "gpt-6.2-sol",
     "effort": "high",
     "safety": "Never load a real model, use an accelerator, read the video library or the model weights, touch the staging share, or read .env."
+  },
+  "sync": {
+    "version": "v5.5.2",
+    "files": {
+      ".agents/README.md": {
+        "sha256": "7e96aba931d18c5bff5d2c58d9e5bfba9402fac3f5cd8ce513ca121a51c4a8c7",
+        "mode": "644"
+      },
+      ".agents/skills/adversarial-review/SKILL.md": {
+        "sha256": "ae5592ef6569fd1872140c41ee69b370ea139990947ccbc3bcf5421eb97a679c",
+        "mode": "644"
+      },
+      ".agents/skills/adversarial-review/references/evidence-reuse.md": {
+        "sha256": "429bbbf4af903824314d375d882431c3d6cf1323c5c27791ff653b26ff6e55a6",
+        "mode": "644"
+      },
+      ".agents/skills/adversarial-review/references/mutate.py": {
+        "sha256": "e34688a428b87265690f57094d13eb5fa4cb6aba1a29413e6856def985232fdb",
+        "mode": "755"
+      },
+      ".agents/skills/adversarial-review/references/review-record.md": {
+        "sha256": "44830179c28852cf258d7cc5e068d4c67a59731055965e022e0029a9421deb3e",
+        "mode": "644"
+      },
+      ".agents/skills/adversarial-review/references/scratch-testing.md": {
+        "sha256": "ff3b71bc3820c5d41f1779ec4a6c8185904cada7eae41e4b18c14e302c8cfd25",
+        "mode": "644"
+      },
+      ".agents/skills/adversarial-review/references/worktree_gates.py": {
+        "sha256": "414be0e7456c6d6b9ad2890ec23de03c41cee592b184fe4da0a797a3a3f1df8c",
+        "mode": "755"
+      },
+      ".agents/skills/grouped-task-execution/SKILL.md": {
+        "sha256": "343eaa5e2332a2df2154b741abb96c024fa09f30df0fa9957905a28e0cd56c24",
+        "mode": "644"
+      },
+      ".agents/skills/project-review/SKILL.md": {
+        "sha256": "2e556015d35e8969953072239612e6cb9999a5c047dfee19276dda518b8e6c3f",
+        "mode": "644"
+      },
+      ".agents/tools/check_coverage.py": {
+        "sha256": "472c2ba596d1b6325cc3d3d664657a1668628dba6f9a831bdc13209e3dcb9f1a",
+        "mode": "755"
+      },
+      ".agents/tools/check_docs.py": {
+        "sha256": "a5d893fec256d89b56e69d7d4a4d7df58fa3977435f6d014626f1a4924c8f3e7",
+        "mode": "755"
+      },
+      ".agents/tools/close_task.py": {
+        "sha256": "97c7aebc51f4a962dbdac233284ed4eb088a9bb713e4497f45bd938a7493236a",
+        "mode": "755"
+      },
+      ".agents/tools/common.py": {
+        "sha256": "6e83dc537ccab65b401f723b60025533dd2ef6b7a818a82d4ceaf0d43f0977cc",
+        "mode": "644"
+      },
+      ".agents/tools/conformance.py": {
+        "sha256": "4870957cdb59db668d4cfc5cf79bc3cf2c0a47bcb7ec3f75c2942e79694dbff6",
+        "mode": "644"
+      },
+      ".agents/tools/dispatch.py": {
+        "sha256": "ac4e90e27aa2c60f0f8f5808322e74b6e0a700f7225bdbaedcc76754a9c1050d",
+        "mode": "755"
+      },
+      ".agents/tools/relink.py": {
+        "sha256": "2aed3d358cd4188667f983acad839fed42f11bdcb5c9aa930d64b5948269ed11",
+        "mode": "755"
+      },
+      ".agents/tools/sync.py": {
+        "sha256": "f5f18dc3a7c734c213934ff13f5fd73f88aecb3273eb9451e3de7bb90f233112",
+        "mode": "755"
+      },
+      "STYLE.md": {
+        "sha256": "541bad2fbe658e2f41586167ce627513a5381df82117de4e02993f47eba2aa97",
+        "mode": "644"
+      },
+      "WORKFLOW.md": {
+        "sha256": "102de929d8a66f4792e4ad81bb396a3196b1b993fa622757f7a1b3a1263a5809",
+        "mode": "644"
+      },
+      "tasks/README.md": {
+        "sha256": "033f0de25251a2004237b57262f5c3e3d81615c107fa4b68aaf1d0c1e0aca5b3",
+        "mode": "644"
+      },
+      "scripts/update-dependencies.sh": {
+        "sha256": "1ffd6be50615ad8feb9dc224b4b6bb9b06d4f1c45f9dcc2c6648ae147fdb4a89",
+        "mode": "755"
+      }
+    },
+    "digest": "91bbcadf57e142fa66498d6d459d2db7d88a1545003dfa7be53a5371c35a3550"
   }
 }

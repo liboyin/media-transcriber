@@ -23,44 +23,31 @@ Grouping does not expand authorization, and it does not settle an unresolved mat
 - Implement foundations before the behavior that depends on them.
 - Run focused checks between stages.
 
-## 3. Integrate and freeze
+## 3. Integrate and commit
 
-1. Resolve the integration issues.
-2. Compare the work with the plan from step 1, and record each deviation.
+1. Resolve the integration issues, and check the combined diff for risks that only the combined changes create.
+2. Check the integrated work against the accepted boundaries, contracts, decisions, documentation and conventions, and record each deviation from step 1.
 3. Confirm the commit boundaries. [Review Scope](../adversarial-review/SKILL.md#review-scope) says when tasks may share one review.
-4. Freeze the candidate and run the final gates. Isolated evidence work MAY run at the same time.
+4. Verify the done criteria of each task, and close each one in the candidate under the [task rules](../../../tasks/README.md#close-a-task), omitting the final verdict and evidence sections until landing.
+5. Commit the candidate on a work branch, prepare it for review, and run hash-matched mutation evidence against the prepared reviewer worktree.
 
 These rules also apply:
 
-- Freeze, validate and review each independent candidate in the order from step 1.
+- Commit, validate and review each independent candidate in the order from step 1.
 - An intermediate state needs full gates and its own review only if it is committed independently.
-- Independent candidates MAY be reviewed in parallel, as [parallel candidates](../adversarial-review/references/parallel-candidates.md) describes.
+- Independent candidates MAY be reviewed in parallel, each on its own branch with its own reviewer worktree.
 
 ## 4. Review and resolve
 
 - Apply the [review procedure](../adversarial-review/SKILL.md#procedure) to the integrated group.
 - [Review Scope](../adversarial-review/SKILL.md#review-scope) says what the review covers, and when tasks that were already reviewed need a further review.
 
-## 5. Close
+## 5. Land
 
-1. Verify the done criteria of each task.
-2. Close the tasks under the [task rules](../../../tasks/README.md#close-a-task) before the commit.
+Land the group as the [review procedure](../adversarial-review/SKILL.md#5-land-main-agent) describes. Each completion record gains its verdict and evidence there.
 
-## 6. Gap review
+## 6. Report and reflect
 
-After the group's commits, the main agent reviews the committed range itself. This step does not use the adversarial review skill.
-
-1. Check the range against the accepted boundaries, contracts, decisions, completion records, documentation and conventions.
-2. Look especially for risks that only the combined changes create.
-3. Report each gap with its location, evidence and impact. Separate defects from hypotheses and from nits.
-4. Report the gaps before you fix them, unless the user asked for fixes. A gap does not expand authorization.
-   - You MAY fix a gap in documentation or comments alone at once, if the fix changes no behavior and settles no decision. Report it with the other gaps.
-5. Fix each gap under the normal rules for boundaries, gates, review and completion records.
-6. Repeat until no gap remains, or until each gap has a recorded disposition.
-
-## 7. Report and reflect
-
-- Report the changes, checks, verdicts, gap-review outcome, deferrals and limitations. Link the completion records.
-- End the handoff with the governance friction that you observed and concrete improvements. Separate friction from your own execution mistakes.
-- If no friction arose, say so briefly.
-- Treat this feedback as a proposal. [Governance Files](../../../AGENTS.md#governance-files) says where a lesson goes and who approves a governance edit.
+- Report the changes, checks, verdicts, deferrals and limitations. Link the completion records.
+- If governance friction arose, end the handoff with what you observed and concrete improvements, separating friction from your own execution mistakes.
+- Treat this feedback as a proposal. [Governance Files](../../../WORKFLOW.md#governance-files) says where a lesson goes and who approves a governance edit.

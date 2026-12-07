@@ -35,6 +35,7 @@ pip-wheel-metadata/
 .claude
 AGENTS.md
 CLAUDE.md
+WORKFLOW.md
 agent-workflow.json
 .remember
 .superpowers
@@ -55,8 +56,7 @@ docker-compose*.yaml
 .env
 
 # Scripts
-check-coverage.sh
-update-dependencies.sh
+scripts/
 
 # Misc.
 stubs/

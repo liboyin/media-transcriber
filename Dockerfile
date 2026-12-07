@@ -14,9 +14,9 @@ ARG APT_PROXY
 # The application runs from a uv-managed venv built from the distro's python3; uv never
 # downloads an interpreter. The venv lives outside the project directory because the dev
 # container bind-mounts the workspace over it, which would hide an in-project .venv.
-# UV_PROJECT_ENVIRONMENT points the dev container's `uv sync` (update-dependencies.sh) at the
-# same venv. It applies to every project, so unset it and VIRTUAL_ENV before running uv in
-# another checkout, such as ../agent-workflow-common; otherwise uv re-syncs /opt/venv to that
+# UV_PROJECT_ENVIRONMENT points the dev container's `uv sync` (scripts/update-dependencies.sh)
+# at the same venv. It applies to every project, so unset it and VIRTUAL_ENV before running uv
+# in another checkout, such as a sibling repository; otherwise uv re-syncs /opt/venv to that
 # project's dependencies.
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONFAULTHANDLER=1 \
@@ -40,8 +40,8 @@ RUN --mount=type=bind,from=build_common,target=/build-common \
     /build-common/apt_install.sh ca-certificates ffmpeg python3
 
 # The venv and the project directory belong to the runtime user from the start, so the dev
-# container's `uv sync` (update-dependencies.sh) can update the venv without a recursive
-# chown, which would copy the whole venv into another layer. The database directory is the
+# container's `uv sync` (scripts/update-dependencies.sh) can update the venv without a
+# recursive chown, which would copy the whole venv into another layer. The database directory is the
 # mount point of a named volume; Docker initializes a new volume from the image's directory,
 # ownership included, so the runtime user can write there. No staging directory exists in the
 # image: the dev container mounts no share (DESIGN section 9).

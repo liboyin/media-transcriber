@@ -1,11 +1,11 @@
 # Writing tests
 
-[AGENTS.md](../AGENTS.md#tests) owns the testing rules. This file owns the conventions that apply them. [README Testing](../README.md#testing) owns how the suite and the gates run.
+[WORKFLOW.md](../WORKFLOW.md#tests) and [AGENTS.md](../AGENTS.md#tests) own the testing rules. This file owns the conventions that apply them. [README Testing](../README.md#testing) owns how the suite and the gates run.
 
 ## Layout and naming
 
 - Tests mirror the package: `tests/test_<module>.py` tests `media_transcriber/<module>.py`.
-- Tests of standalone scripts outside the package live under `tests/tooling/`. The references of the review skill are such scripts.
+- Tests of standalone scripts outside the package live under `tests/tooling/`. The devcontainer's creation hook is such a script. The synced tools under `.agents/` are tested in `agent-workflow-common`, which owns them.
 - Import the module under test as `import media_transcriber.my_module as testee`. Call it as `testee.function_name`, and patch its attributes with `patch.object(testee, 'attribute', ...)`.
 - A standalone script MAY be loaded by file path as `testee`, with the same conventions.
 - Order the test functions to match the order of the functions in the source file.
