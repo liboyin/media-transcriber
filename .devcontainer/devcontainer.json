@@ -13,7 +13,7 @@
         }
     },
     "overrideCommand": true,
-    "postCreateCommand": "chmod +x .devcontainer/postCreateCommand.sh && ./.devcontainer/postCreateCommand.sh",
+    "postCreateCommand": "./.devcontainer/postCreateCommand.sh",
     "remoteUser": "ubuntu",
     "workspaceFolder": "/workspaces/media-transcriber",
     "mounts": [
