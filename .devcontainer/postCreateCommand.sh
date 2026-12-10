@@ -10,10 +10,15 @@ if ! uv lock --check --offline; then
     exit 1
 fi
 # Directories on the dev_persist volume, which outlive the container; the Compose override sets
-# these variables. They must exist before the installers below write Claude Code and Codex state.
-for state_dir in "${CLAUDE_CONFIG_DIR:?}" "${CODEX_HOME:?}"; do
+# CLAUDE_CONFIG_DIR and CODEX_HOME, and Antigravity CLI keeps its state in ~/.gemini. They must
+# exist before the installers below write Claude Code, Codex and Antigravity CLI state.
+gemini_persist_dir="${GEMINI_PERSIST_DIR:-$(dirname -- "${CLAUDE_CONFIG_DIR:?}")/gemini}"
+for state_dir in "${CLAUDE_CONFIG_DIR:?}" "${CODEX_HOME:?}" "$gemini_persist_dir"; do
     install -d -m 700 "$state_dir"
 done
+if [ ! -e "$HOME/.gemini" ] || [ -L "$HOME/.gemini" ]; then
+    ln -sfn "$gemini_persist_dir" "$HOME/.gemini"
+fi
 # Record GitHub's host keys, so the first fetch or push over SSH neither prompts nor trusts an
 # unverified key. The shared workflow needs no clone: its files are committed (.agents/README.md).
 bash .devcontainer/setup-github-ssh.sh

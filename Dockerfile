@@ -89,15 +89,17 @@ FROM build AS dev
 ARG APT_PROXY
 ARG PYPI_PROXY
 
-# curl runs the native Claude Code and Codex installers and fetches GitHub's SSH host keys in
-# .devcontainer/postCreateCommand.sh.
+# curl runs the native Claude Code, Codex and Antigravity CLI installers and fetches GitHub's SSH
+# host keys in .devcontainer/postCreateCommand.sh.
 USER root
 RUN --mount=type=bind,from=build_common,target=/build-common \
     /build-common/apt_install.sh curl
+# Standalone Docker Compose CLI for offline Compose validation (`docker-compose config`) without a daemon.
+COPY --from=docker/compose-bin:v5.8.1@sha256:37ba7d58d1177e10aa5a1bd0053aab6b8c4e09f20f24f5f27b5684bd430164cb /docker-compose /usr/local/bin/docker-compose
 USER ubuntu
 
-# Mount point of the dev container's dev_persist volume (Claude Code and Codex state),
-# created by the runtime user so a new volume initializes writable for it.
+# Mount point of the dev container's dev_persist volume (Claude Code, Codex and Antigravity CLI
+# state), created by the runtime user so a new volume initializes writable for it.
 RUN install -d /home/ubuntu/persist
 
 # uv pip sync makes the venv match the export exactly, so this keeps the runtime packages,

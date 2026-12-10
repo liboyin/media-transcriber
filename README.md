@@ -8,7 +8,7 @@ Transcribe media on a shared staging area into SRT subtitles, as a LAN-only HTTP
 
 **Status:**
 
-- The governance framework, the devcontainer and the gates are in place ([T1](tasks/closed/T1.md)).
+- The governance framework, the devcontainer and the gates are in place ([T1](tasks/closed/T1.md), [T16](tasks/closed/T16.md), [T17](tasks/closed/T17.md)).
 - The engine interface, the transcription pipeline ([T3](tasks/closed/T3.md)), the staging layer ([T6](tasks/closed/T6.md)), and the faster-whisper ([T4](tasks/closed/T4.md)) and MLX Whisper ([T5](tasks/closed/T5.md)) adapters exist.
 - The job store and the worker ([T7](tasks/closed/T7.md)), and the HTTP API with its entry point ([T8](tasks/closed/T8.md)), exist. The service has not yet run against the real share or a real accelerator, and no deployment exists yet. [tasks/TODO.md](tasks/TODO.md) gives the order of the work.
 - The CUDA machine is not available yet (DESIGN decision M15).
@@ -26,7 +26,7 @@ Open the repository in VS Code and reopen it in the Dev Container (`.devcontaine
 - The container's `app` service builds the Dockerfile's `dev` target (`.devcontainer/docker-compose.devcontainer.yaml`).
 - That target installs the locked runtime dependencies, the `dev` dependencies and the editable project into the venv at `/opt/venv`. The venv is first on `PATH`.
 - If `PYPI_PROXY` is set, every PyPI package is fetched through it.
-- The image is Ubuntu 26.04 with its distro Python 3.14. It also contains ffmpeg, uv, git and curl.
+- The image is Ubuntu 26.04 with its distro Python 3.14. It also contains ffmpeg, uv, git, curl and the standalone Docker Compose CLI (`docker-compose`).
 - The build fails if `uv.lock` no longer matches `pyproject.toml`.
 - The production CUDA image is a later task, [T10](tasks/open/T10.md).
 
@@ -34,7 +34,7 @@ Open the repository in VS Code and reopen it in the Dev Container (`.devcontaine
 
 1. It checks offline that `uv.lock` still matches `pyproject.toml`, and it fails if they differ. It never rewrites the lock.
 2. It runs `.devcontainer/setup-github-ssh.sh`, which fetches GitHub's SSH host keys over HTTPS from `api.github.com/meta` and writes them to `~/.ssh/known_hosts`.
-3. It installs Claude Code and standalone Codex with their native installers.
+3. It links `~/.gemini` onto `/home/ubuntu/persist/gemini` and installs Claude Code, standalone Codex and Antigravity CLI with their native installers.
 
 Sign in with `codex login` before you use the direct CLI review. [The review skill](.agents/skills/adversarial-review/SKILL.md#reviewer-session) owns the dispatch.
 
@@ -47,7 +47,7 @@ Sign in with `codex login` before you use the direct CLI review. [The review ski
 **Storage.**
 
 - It needs no `.env` file.
-- It bind-mounts the workspace and your `~/.gitconfig`, and it has a `dev_db` volume and a `dev_persist` volume for Claude Code and Codex state.
+- It bind-mounts the workspace and your `~/.gitconfig`, and it has a `dev_db` volume and a `dev_persist` volume for Claude Code, Codex and Antigravity CLI state.
 - It never mounts the staging share, the model weights directory or the video library. Work that needs them is a host check.
 
 ## Configuration
@@ -104,27 +104,11 @@ TRANSCRIBER_WEIGHTS_DIR=/path/to/weights python3 -m media_transcriber
 
 ## Updating dependencies
 
-- `pyproject.toml` declares the dependencies: runtime dependencies under `[project]`, and dev tools in the `dev` dependency group.
-- `uv.lock` pins the full resolution, including the artifact hashes.
-- mlx-whisper is a runtime dependency only on macOS, through a platform marker. Linux installs neither MLX nor torch ([T5](tasks/closed/T5.md#dependency-measurement)).
-- The lock changes only through deliberate commands: `uv lock`, the update script below, or `uv add`. A rebuild of the container never changes it.
+[.agents/README.md](.agents/README.md#updating-dependencies) owns the shared `scripts/update-dependencies.sh` workflow for `pyproject.toml` and `uv.lock`.
 
-Refresh the lock from the dev container with the update script. The script locks, and then applies the new lock to the container's venv with `uv sync --locked`.
-
-```sh
-scripts/update-dependencies.sh                  # move every package to the newest version pyproject.toml allows
-scripts/update-dependencies.sh faster-whisper   # move only the named packages
-```
-
-- To add a runtime dependency, use `uv add <package>`. To add a dev tool, use `uv add --group dev <package>`. Both update `pyproject.toml`, `uv.lock` and the venv together.
-- The script talks to PyPI directly, because a lock resolved through the mirror would record the mirror's URLs. A rebuild of the dev container then installs the new lock through the mirror.
-
-After an update:
-
-1. Review the `uv.lock` diff.
-2. Run the gates under [Testing](#testing).
-3. Commit `pyproject.toml` and `uv.lock` together.
-4. Rebuild the image to deploy the new lock. The image installs only what the lock records.
+- `mlx-whisper` is a runtime dependency only on macOS (`sys_platform == 'darwin'`), so Linux installs neither MLX nor torch ([T5](tasks/closed/T5.md#dependency-measurement)).
+- The update script resolves directly against PyPI unless you configure another index in `uv`, and then syncs the container's `/opt/venv` with `uv sync --locked`.
+- After an update, review `git diff uv.lock`, run the gates under [Testing](#testing), commit `pyproject.toml` and `uv.lock` together, and rebuild the image to deploy the new lock.
 
 ## Testing
 
@@ -157,10 +141,7 @@ scripts/run-gates.sh
 
 - The dev container has no Docker daemon. Image builds and container creation are therefore host checks, like the other host checks that [DESIGN section 9](DESIGN.md#9-deployment-and-development-environment) defines.
 - Record host checks in the host-check task, [T2](tasks/open/T2.md).
-- `docker compose config` needs no daemon. To validate Compose changes in the dev container, do these steps:
-  1. Download the standalone Compose binary for the session from the Compose GitHub release.
-  2. Check the binary against the SHA-256 that the release publishes.
-  3. Run it in a scratch copy of the repository without `.env`, with `COMPOSE_PROJECT_NAME` unset.
+- `docker-compose config` needs no daemon. The `Dockerfile` `dev` stage installs `docker-compose`, and `tests/tooling/test_devcontainer.py` runs `docker-compose config` in a scratch directory without `.env`.
 
 **The documentation check.** [WORKFLOW.md](WORKFLOW.md#validation-and-review) requires it for every change that touches a Markdown file.
 
@@ -180,13 +161,11 @@ scripts/run-gates.sh
 
 ## Shared workflow
 
-The repository installs a release of the shared workflow from [agent-workflow-common](https://github.com/liboyin/agent-workflow-common). The `sync` object of `agent-workflow.json` records the release and each synced file.
+The repository installs a tagged release of [agent-workflow-common](https://github.com/liboyin/agent-workflow-common), recorded in `agent-workflow.json`. [.agents/README.md](.agents/README.md) lists the [synced files](.agents/README.md#synced-files), describes the tools, and explains [how to update to a later release](.agents/README.md#conform-to-the-release).
 
-- The synced files are WORKFLOW.md, STYLE.md, `tasks/README.md`, the skills under `.agents/skills/`, the tools under `.agents/tools/` and `scripts/update-dependencies.sh`. Never edit them here.
-- [.agents/README.md](.agents/README.md) describes the tools, their configuration in `agent-workflow.json`, and [how to update to a later release](.agents/README.md#conform-to-the-release).
-- Change a synced file in `agent-workflow-common`, which owns it and its tests, and install the change with a new release.
+- Never edit synced files here. Change them in `agent-workflow-common` and install a new release.
 - The project's own files are AGENTS.md, `.agents/review-profile.md`, `tests/README.md`, DESIGN.md, the tasks and `scripts/run-gates.sh`.
-- Temporary review evidence stays outside the repository. Governance, documentation and durable review records stay tracked, but Docker's build context excludes them.
+- Temporary review evidence stays outside the repository, and `.dockerignore` excludes governance, documentation and review records from the image build context.
 
 ## Build helpers
 
