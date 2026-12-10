@@ -29,7 +29,16 @@ def hook(run_shell_script):
         'uv': 'exit 0\n',
         'sudo': 'exit 97\n',
         'git': 'exit 98\n',
-        'curl': 'case "$*" in *api.github.com/meta*) echo \'{"ssh_keys":["owned-key"]}\'; exit "$META_STATUS";; esac\n',
+        'curl': (
+            'case "$*" in\n'
+            '  *api.github.com/meta*) echo \'{"ssh_keys":["owned-key"]}\'; exit "$META_STATUS";;\n'
+            '  *claude.ai/install.sh*) echo \'printf claude > "$CLAUDE_CONFIG_DIR/installed"\';;\n'
+            '  *chatgpt.com/codex/install.sh*)\n'
+            '    echo \'[ "${CODEX_NON_INTERACTIVE:-}" = 1 ] && printf codex > "$CODEX_HOME/installed"\';;\n'
+            '  *antigravity.google/cli/install.sh*)\n'
+            '    echo \'mkdir -p "$HOME/.gemini" && printf agy > "$HOME/.gemini/installed"\';;\n'
+            'esac\n'
+        ),
     }
     for name, body in stubs.items():
         stub = bin_dir / name
@@ -71,8 +80,9 @@ def test_post_create_records_host_keys_without_sudo_or_git(hook):
         'https://antigravity.google/cli/install.sh',
     ):
         assert any(url in line for line in lines), url
-    assert (runner.home / 'persist/claude').is_dir() and (runner.home / 'persist/codex').is_dir()
-    assert (runner.home / 'persist/gemini').is_dir()
+    assert (runner.home / 'persist/claude/installed').read_text() == 'claude'
+    assert (runner.home / 'persist/codex/installed').read_text() == 'codex'
+    assert (runner.home / 'persist/gemini/installed').read_text() == 'agy'
     assert (runner.home / '.gemini').is_symlink()
     assert (runner.home / '.gemini').resolve() == (runner.home / 'persist/gemini').resolve()
 
