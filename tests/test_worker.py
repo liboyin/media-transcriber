@@ -4,17 +4,16 @@ import gc
 import logging
 import sqlite3
 import threading
-import wave
 import weakref
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-import numpy as np
 import pytest
 from conftest import ThreadOwner
 from fake_engine import FakeAdapter, FakeModel
+from helpers import wait_until, write_constant_wav
 
 import media_transcriber.worker as testee
 from media_transcriber.audio import DecodingError, EmptyAudioError
@@ -73,13 +72,7 @@ class Service:
 
     def media(self, name: str = 'video.wav', samples: int = 1600) -> str:
         """Write a mono 16 kHz WAV clip into staging and return its relative path."""
-        path = self.root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with wave.open(str(path), 'wb') as writer:
-            writer.setnchannels(1)
-            writer.setsampwidth(2)
-            writer.setframerate(16000)
-            writer.writeframes(np.full(samples, 1000, dtype='<i2').tobytes())
+        write_constant_wav(self.root / name, count=samples)
         return name
 
     def submit(self, path: str, profile: str = PROFILE.name) -> str:
@@ -613,16 +606,6 @@ class SignallingStore(Store):
         if job is None:
             self.empty.set()
         return job
-
-
-def wait_until(condition: Callable[[], bool], description: str) -> None:
-    """Poll a condition that another thread brings about, failing after a bound."""
-    pause = threading.Event()
-    for _ in range(int(WAIT_SECONDS / 0.01)):
-        if condition():
-            return
-        pause.wait(0.01)
-    raise AssertionError(f'timed out waiting for {description}')
 
 
 def test_wake_ends_an_idle_wait_early(service: Service, owned_threads: ThreadOwner) -> None:

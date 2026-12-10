@@ -1,6 +1,5 @@
 """Tests for the pipeline that the worker and the benchmark share, with a fake model."""
 
-import wave
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from fake_engine import FakeModel
+from helpers import write_constant_wav
 
 import media_transcriber.pipeline as testee
 from media_transcriber.audio import EmptyAudioError
@@ -113,11 +113,7 @@ def test_run_pipeline_propagates_an_engine_failure(decoding: FakeDecoding) -> No
 
 def test_run_pipeline_does_no_model_work_for_empty_audio(tmp_path: Path) -> None:
     """Real decoding of a file with no samples fails before the model is loaded or called."""
-    media = tmp_path / 'empty.wav'
-    with wave.open(str(media), 'wb') as writer:
-        writer.setnchannels(1)
-        writer.setsampwidth(2)
-        writer.setframerate(16000)
+    media = write_constant_wav(tmp_path / 'empty.wav', count=0)
     loads: list[FakeModel] = []
 
     def load() -> FakeModel:
@@ -132,12 +128,7 @@ def test_run_pipeline_does_no_model_work_for_empty_audio(tmp_path: Path) -> None
 
 def test_run_pipeline_end_to_end_with_real_decoding(tmp_path: Path) -> None:
     """With real ffmpeg decoding, the model receives the decoded samples and the text is complete."""
-    media = tmp_path / 'clip.wav'
-    with wave.open(str(media), 'wb') as writer:
-        writer.setnchannels(1)
-        writer.setsampwidth(2)
-        writer.setframerate(16000)
-        writer.writeframes(np.full(1600, 16384, dtype='<i2').tobytes())
+    media = write_constant_wav(tmp_path / 'clip.wav', count=1600, amplitude=16384)
     model = FakeModel([Segment(0.0, 0.1, 'beep')])
 
     result = testee.run_pipeline(media, lambda: model, 'en')

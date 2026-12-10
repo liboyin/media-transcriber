@@ -334,7 +334,7 @@ Adaptations for this project:
 
 - **Environment rule.** AGENTS adopts section 9's development environment and host checks (M10) in place of the collector's Docker-only rule.
 - **Real host data.** The staging share, the real model weights directory, the video library that holds the benchmark recordings, and later the Azure credentials. Agents never point a development or test run at them.
-- **Gates.** `scripts/run-gates.sh`, in the devcontainer. It runs the shared checks, ruff, mypy and the coverage gate at 90% under `pytest-xdist` ([T18](tasks/open/T18.md)). Platform-only engine code is covered there through fakes, and its real behavior through the host checks.
+- **Gates.** `scripts/run-gates.sh`, in the devcontainer. It runs the shared checks, ruff, mypy and the coverage gate at 90% under `pytest-xdist` ([T18](tasks/closed/T18.md)). Platform-only engine code is covered there through fakes, and its real behavior through the host checks.
 - **Isolation of tests.** No real models, accelerators or network. Engine adapters are tested against fakes. An optional contract test per real engine runs only as a host check.
 - **Benchmark evidence.** Historical benchmark evidence states its revision, machine, recording hashes and limitations, and does not certify current results. This follows WORKFLOW's rule on facts.
 

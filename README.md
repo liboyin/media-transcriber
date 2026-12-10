@@ -8,7 +8,7 @@ Transcribe media on a shared staging area into SRT subtitles, as a LAN-only HTTP
 
 **Status:**
 
-- The governance framework, the devcontainer and the gates are in place ([T1](tasks/closed/T1.md), [T16](tasks/closed/T16.md), [T17](tasks/closed/T17.md)).
+- The governance framework, the devcontainer and the gates are in place ([T1](tasks/closed/T1.md), [T16](tasks/closed/T16.md), [T17](tasks/closed/T17.md), [T18](tasks/closed/T18.md)).
 - The engine interface, the transcription pipeline ([T3](tasks/closed/T3.md)), the staging layer ([T6](tasks/closed/T6.md)), and the faster-whisper ([T4](tasks/closed/T4.md)) and MLX Whisper ([T5](tasks/closed/T5.md)) adapters exist.
 - The job store and the worker ([T7](tasks/closed/T7.md)), and the HTTP API with its entry point ([T8](tasks/closed/T8.md)), exist. The service has not yet run against the real share or a real accelerator, and no deployment exists yet. [tasks/TODO.md](tasks/TODO.md) gives the order of the work.
 - The CUDA machine is not available yet (DESIGN decision M15).
@@ -119,9 +119,9 @@ scripts/run-gates.sh
 ```
 
 - It checks the synced files with `.agents/tools/sync.py --check`, and then runs the documentation check, `ruff check .` and `mypy media_transcriber`.
-- It ends with the coverage gate, `.agents/tools/check_coverage.py`. It requires at least 80% statement coverage and branch coverage, for every measured file and for the project.
+- It ends with the coverage gate, `.agents/tools/check_coverage.py -n auto`, running tests in parallel under `pytest-xdist`. It requires at least 90% statement coverage and branch coverage, for every measured file and for the project.
 - The coverage gate refuses to run unless `python3` matches the version that `.python-version` pins. Rebuild the container when this check fails.
-- pytest also keeps its configured aggregate floor of 80%.
+- pytest also keeps its configured aggregate floor of 90%.
 - [.agents/README.md](.agents/README.md) describes each shared tool and its options.
 
 **During development.**

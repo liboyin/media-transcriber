@@ -3,23 +3,13 @@
 import io
 import subprocess
 import threading
-import wave
 from pathlib import Path
 
 import numpy as np
 import pytest
+from helpers import write_wav
 
 import media_transcriber.audio as testee
-
-
-def write_wav(path: Path, samples: list[int], rate: int = testee.SAMPLE_RATE) -> Path:
-    """Write mono 16-bit samples as a WAV file, so decoding needs no resampling."""
-    with wave.open(str(path), 'wb') as writer:
-        writer.setnchannels(1)
-        writer.setsampwidth(2)
-        writer.setframerate(rate)
-        writer.writeframes(np.array(samples, dtype='<i2').tobytes())
-    return path
 
 
 def synthesize(path: Path, *source: str) -> Path:

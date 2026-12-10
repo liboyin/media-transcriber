@@ -9,18 +9,18 @@ import logging
 import os
 import sqlite3
 import threading
-import wave
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-import numpy as np
 import pytest
 from conftest import ProcessExits
 from fake_engine import FakeAdapter, FakeModel
 from fastapi.testclient import TestClient
+from helpers import wait_until as poll_until
+from helpers import write_constant_wav
 
 import media_transcriber.api as testee
 from media_transcriber import faster_whisper_adapter, mlx_whisper_adapter
@@ -79,13 +79,7 @@ class Harness:
 
     def media(self, name: str = 'video.wav') -> str:
         """Write a short WAV clip into staging and return its relative path."""
-        path = self.root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with wave.open(str(path), 'wb') as writer:
-            writer.setnchannels(1)
-            writer.setsampwidth(2)
-            writer.setframerate(16000)
-            writer.writeframes(np.full(1600, 1000, dtype='<i2').tobytes())
+        write_constant_wav(self.root / name)
         return name
 
 
@@ -102,12 +96,7 @@ class Api:
 
     def wait_until(self, condition: Callable[[], bool], description: str) -> None:
         """Poll a condition that the worker brings about, failing after a bound."""
-        pause = threading.Event()
-        for _ in range(int(WAIT_SECONDS / 0.01)):
-            if condition():
-                return
-            pause.wait(0.01)
-        raise AssertionError(f'timed out waiting for {description}')
+        poll_until(condition, description, timeout=WAIT_SECONDS)
 
     def wait_for_first_check(self) -> None:
         """Wait until the worker has published its first marker check."""

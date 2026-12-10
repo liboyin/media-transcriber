@@ -28,6 +28,7 @@ dev = [
   "pytest-cov",
   "pytest-mock",
   "pytest-randomly",
+  "pytest-xdist>=3.8.0",
   "ruff",
 ]
 
@@ -53,7 +54,7 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--strict-markers --cov=media_transcriber --cov-report=term-missing --cov-fail-under=80"
+addopts = "--strict-markers --cov=media_transcriber --cov-report=term-missing --cov-fail-under=90"
 # AGENTS.md requires new warnings to be resolved, so any warning fails its test; a test that
 # expects one asserts it with pytest.warns, and an accepted tooling warning needs a narrow,
 # commented filter here.

@@ -15,18 +15,18 @@ import socket
 import subprocess
 import sys
 import time
-import wave
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import network_guard
-import numpy as np
 import pytest
 import service_process
 import uvicorn
 from fastapi import FastAPI
+from helpers import wait_until as poll_until
+from helpers import write_constant_wav
 
 import media_transcriber.__main__ as testee
 from media_transcriber.config import SettingsError
@@ -90,10 +90,7 @@ def test_running_the_package_calls_main(tmp_path: Path, monkeypatch: pytest.Monk
 
 def wait_until(condition: Callable[[], bool], description: str) -> None:
     """Wait for a condition that another process brings about, failing the test after a bound."""
-    deadline = time.monotonic() + WAIT_SECONDS
-    while not condition():
-        assert time.monotonic() < deadline, f'timed out waiting for {description}'
-        time.sleep(0.01)
+    poll_until(condition, description, timeout=WAIT_SECONDS)
 
 
 class ServiceProcess:
@@ -164,11 +161,7 @@ class Lifecycle:
         self.staging = tmp_path / 'staging'
         self.staging.mkdir()
         (self.staging / MARKER_NAME).touch()
-        with wave.open(str(self.staging / 'clip.wav'), 'wb') as writer:
-            writer.setnchannels(1)
-            writer.setsampwidth(2)
-            writer.setframerate(16000)
-            writer.writeframes(np.full(1600, 1000, dtype='<i2').tobytes())
+        write_constant_wav(self.staging / 'clip.wav')
         self.control = tmp_path / 'control'
         self.control.mkdir()
         self.home = tmp_path / 'home'

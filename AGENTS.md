@@ -32,7 +32,7 @@ The sections below add what is specific to this project. Each one is a heading, 
 
 ## Gates
 
-`scripts/run-gates.sh` is the default script, with one change. It runs `check_coverage.py` with `COVERAGE_THRESHOLD=80`, the project's coverage policy, instead of the default of 90.
+`scripts/run-gates.sh` is the default script, with one change. It passes `-n auto` to `check_coverage.py` so tests run in parallel under `pytest-xdist` at the default 90% coverage policy.
 
 ## Tests
 
