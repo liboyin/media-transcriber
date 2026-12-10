@@ -1,8 +1,8 @@
 # media-transcriber: Requirements and Design
 
-This document owns the product requirements, system design, product contracts and accepted user decisions. [README](README.md) will cover setup and operation. Task files, AGENTS and the repository skills will own outstanding work and working procedures once the governance scaffolding exists (section 11).
+This document owns the product requirements, system design, product contracts and accepted user decisions. [README](README.md) covers setup and operation. Task files, [AGENTS.md](AGENTS.md), [WORKFLOW.md](WORKFLOW.md) and the repository skills own outstanding work and working procedures (section 11).
 
-Status: accepted requirements, written 2026-11-17 in a design discussion that started from `TRANSCRIPTION_REDESIGN.md` in `youtube-whisperer` at revision `474f5dc` (the "source revision"). Section 16 records what is implemented. Section 13 records the user's decisions. Section 15 records assumptions that stand unless the user objects. Record later decisions with new IDs after the last one in section 13, and record the architecture in a new section as components are built.
+Status: accepted requirements, written 2026-11-17 in a design discussion that started from `TRANSCRIPTION_REDESIGN.md` in `youtube-whisperer` at revision `474f5dc` (the "source revision"). Section 16 records the implemented architecture. Section 13 records the user's decisions. Section 15 records assumptions that stand unless the user objects. Record later decisions with new IDs after the last one in section 13, and update section 16 as components change.
 
 Requirement words (MUST, SHOULD, MAY) follow BCP 14. Behavior inherited from `youtube-whisperer` cites the source revision. It describes what the code did there, which this project reimplements rather than imports.
 
@@ -85,7 +85,7 @@ Benchmark workflow:
 - `language` (required): the source language as a BCP 47 tag (5.4).
 - `profile` (optional): the name of one of the deployment's profiles. If it is absent, the deployment's default profile applies.
 
-A valid submission returns 202 with the job's initial representation and identifier. The API validates syntactically only and MUST NOT touch the staging share, as in the collector's C25: a stalled SMB share must not stall the API. A path that is absolute, contains `..` or a hidden component, or is empty returns 422. An unknown profile, or a language that the profile does not support, returns 422. Every valid submission creates a new job. Submitting the same file again is harmless, because the later job finds the published SRT `existing`.
+A valid submission returns 202 with the job's initial representation and identifier. The API validates syntactically only and MUST NOT touch the staging share, as in the collector's C25: a stalled SMB share must not stall the API. A path that is absolute, contains `..` or a hidden component, has the `.srt` suffix in any case (M26), or is empty returns 422. An unknown profile, or a language that the profile does not support, returns 422. Every valid submission creates a new job. Submitting the same file again is harmless, because the later job finds the published SRT `existing`.
 
 ### 5.2 Paths and the staging root
 
@@ -128,7 +128,7 @@ The engine adapter returns timed segments in an engine-neutral form. SRT is an e
 - Publication MUST be atomic, as at the source revision and in the collector. The complete text is written in a fresh hidden `.staging-<random>` directory beside the destination and published with pathlib-extensions' `StagedFile` under `NEVER`. A competing file that appears during the job is preserved, and the job ends `existing`. On a filesystem without hard links, such as the Mac's SMB mount, a competing file can be replaced instead. That happens only if it appears between the final check and the rename (M21).
 - If the media file is gone when the SRT is about to be published, the job fails with category `missing` and nothing is written (M20).
 - A failure or interruption leaves previous output intact and removes its own stage directory. A stage directory left by an abrupt exit is not scavenged.
-- SRT formatting follows the source revision's shared formatter: millisecond rounding before decomposition, hours always present, comma milliseconds, and outer whitespace stripped from text. Consecutive segments with identical text become one cue (M19).
+- SRT formatting follows the source revision's shared formatter: millisecond rounding before decomposition, hours always present, comma milliseconds, and outer whitespace stripped from text. Line breaks are normalized to `\n`, empty interior lines and whitespace-only segments are dropped (M32), and consecutive segments with identical text become one cue (M19).
 - The transcriber writes only new SRT files. It never deletes, renames or replaces anything in staging.
 
 ### 5.7 Job states and outcomes
@@ -254,7 +254,7 @@ The benchmark measures neither energy nor memory use, and the project records no
 
 ### 7.6 Execution
 
-- The benchmark is a subcommand of the project's command-line entry point, beside the command that starts the service.
+- The benchmark is a subcommand of the project's command-line entry point, beside the default `serve` command that starts the service and the `compare` command that compares result sets (M32).
 - It runs only on a host with the real accelerator. Each run is a host check that needs the user's authorization (M10, section 9).
 - It never runs inside the automated test suite. Tests cover its logic with fake engines and tiny synthetic audio.
 
@@ -272,7 +272,7 @@ All engines sit behind one adapter interface (M3, M5). An adapter loads a model 
 
 - The default model is full Whisper `large-v3` (D53 at the source revision). Turbo and distilled weights are different models. A profile that uses them names them, and results never present them as `large-v3`.
 - Within-file batching, such as faster-whisper's `BatchedInferencePipeline`, is a profile setting, measured as a separate profile.
-- MLX is installed only on macOS. In the devcontainer, the MLX adapter is type-checked against a narrow stub or override and tested with a fake (M10).
+- MLX is installed only on macOS, and faster-whisper is installed only on Linux (M28). Where an engine library is not installed, its adapter is type-checked against narrow stubs and tested with fakes (M10, M28).
 
 ## 9. Deployment and development environment
 
@@ -326,7 +326,7 @@ Changed or dropped:
 
 ## 11. Engineering standards and governance
 
-The repository adopts the governance of `youtube-collector`, which `ClipboardTTS` shares. That is AGENTS.md, STYLE.md, `tasks/` with TODO and completion records, `tests/README.md` and `project-reviews.md`. It also includes the adversarial review and grouped task execution skills, the shared `agent-workflow-common` tools through `agent-workflow.json`, and the coverage gate, mypy and ruff. Scaffolding them is the first task after this document is accepted.
+The repository adopts the governance of `youtube-collector`, which `ClipboardTTS` shares. That is AGENTS.md, STYLE.md, `tasks/` with TODO and completion records, `tests/README.md` and `project-reviews.md`. It also includes the adversarial review, grouped task execution and project review skills, the shared `agent-workflow-common` tools through `agent-workflow.json`, and the coverage gate, mypy and ruff ([T1](tasks/closed/T1.md)).
 
 On 2026-12-07 the user chose to depend on the latest releases of `agent-workflow-common` and `docker-build-common`. This supersedes the sibling checkout of the shared tools. The repository installs a tagged release of the shared workflow with `.agents/tools/sync.py`, and pins the build helpers to a tag ([T16](tasks/closed/T16.md)).
 
@@ -334,7 +334,7 @@ Adaptations for this project:
 
 - **Environment rule.** AGENTS adopts section 9's development environment and host checks (M10) in place of the collector's Docker-only rule.
 - **Real host data.** The staging share, the real model weights directory, the video library that holds the benchmark recordings, and later the Azure credentials. Agents never point a development or test run at them.
-- **Gates.** `scripts/run-gates.sh`, in the devcontainer. It runs the shared checks, ruff, mypy and the coverage gate at 80%. Platform-only engine code is covered there through fakes, and its real behavior through the host checks.
+- **Gates.** `scripts/run-gates.sh`, in the devcontainer. It runs the shared checks, ruff, mypy and the coverage gate at 90% under `pytest-xdist` ([T18](tasks/open/T18.md)). Platform-only engine code is covered there through fakes, and its real behavior through the host checks.
 - **Isolation of tests.** No real models, accelerators or network. Engine adapters are tested against fakes. An optional contract test per real engine runs only as a host check.
 - **Benchmark evidence.** Historical benchmark evidence states its revision, machine, recording hashes and limitations, and does not certify current results. This follows WORKFLOW's rule on facts.
 
@@ -413,6 +413,18 @@ Decisions made by the user when T7 and T8 were bounded, on 2026-11-18:
 |---|---|
 | M24 | A deployment configures its profiles in a TOML file that `TRANSCRIBER_PROFILES_FILE` names. The file lists each profile's engine, model, revision, precision and decoding settings, and may name the default. Without the setting, the deployment offers its platform's baseline profile: MLX Whisper on macOS, and faster-whisper elsewhere. This affects T8, T10 and T11. |
 | M25 | `run_pipeline` takes a model loader instead of a loaded model. It calls the loader after decoding and before transcription, which keeps the order of 5.5 steps 4 and 5. The worker loads the profile's model only if it is not resident. The benchmark passes a loader that returns its resident model. The worker and the benchmark therefore still share one function (7.3). This affects T7 and T9. |
+
+Decisions made by the user from the [2026-12-10 project review](project-reviews.md#2026-12-10--whole-repository-review-f6691ae):
+
+| ID | Decision |
+|---|---|
+| M26 | A media path in `POST /jobs` and job path resolution MUST NOT end with `.srt` in any letter case (422 at submission). An `.srt` file is transcription output, never media input, so `paths.media` and `paths.srt` never alias one file (5.1, 5.5). This affects [T19](tasks/open/T19.md). |
+| M27 | Refines M22 and section 9: a profile's `revision` MUST be a 40-character lowercase hexadecimal commit hash (`[0-9a-f]{40}`), checked when profiles load and before weights resolve, so mutable branch refs and relative paths cannot bypass the snapshot pin. Decoding float options MUST be finite, and `TRANSCRIBER_DATABASE` is rejected syntactically at startup if it lies inside `TRANSCRIBER_STAGING_DIR`. This affects [T19](tasks/open/T19.md). |
+| M28 | Refines section 8, 5.11 and M10: `faster-whisper` is installed only on Linux (`sys_platform == 'linux'`) and imported lazily by its adapter, mirroring `mlx-whisper` on macOS. Each `EngineAdapter` reports its own installed library version for `/health` and the benchmark. This affects [T20](tasks/open/T20.md), [T9](tasks/open/T9.md), [T11](tasks/open/T11.md) and [T2](tasks/open/T2.md). |
+| M29 | Refines 5.9: an owned `DecoderGroup` instance per service runtime tracks running ffmpeg children and closes acceptance when a worker is abandoned, replacing module-global decoder state so in-process runs stay isolated. This affects [T21](tasks/open/T21.md) and [T9](tasks/open/T9.md). |
+| M30 | Refines 5.5, 5.7 and M25: when a job's profile model is already resident, the worker skips recording the `model` phase in the store and leaves `durations.model_load` null. Job stage durations come from `PipelineResult` (`decoding`, `model_load` when loaded, and `transcription` including rejection and serialization) plus timed `publication`. This affects [T21](tasks/open/T21.md). |
+| M31 | Refines 5.11: `/health` checks database writability on a dedicated short-timeout connection serialized against concurrent stacking rather than on the API's request executor thread, so write-lock contention cannot stall read endpoints or hang graceful shutdown. This affects [T21](tasks/open/T21.md). |
+| M32 | Refines 5.6 and 7.6: `segments_to_srt` normalizes `\r\n` and `\r` to `\n`, drops empty interior lines, and skips segments whose stripped text is empty. `python3 -m media_transcriber` parses CLI arguments (`--help` and an optional `serve` subcommand defaulting to `serve`, beside `benchmark` and `compare` in [T9](tasks/open/T9.md)) and exits with status 2 and a clean message on `SettingsError`. This affects [T19](tasks/open/T19.md), [T9](tasks/open/T9.md), [T10](tasks/open/T10.md) and [T11](tasks/open/T11.md). |
 
 ## 14. Open questions
 

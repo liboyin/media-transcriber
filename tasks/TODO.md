@@ -8,10 +8,12 @@ This file holds the recommended order, the constraints that several tasks share,
 
 ## Recommended order
 
-The tasks below were recorded with the governance scaffold, [T1](closed/T1.md). They are compact until accepted, and each is bounded against DESIGN when it starts.
+The tasks below combine the remaining initial backlog from [T1](closed/T1.md) with the findings and proposals of the [2026-12-10 project review](../project-reviews.md#2026-12-10--whole-repository-review-f6691ae).
 
-1. T9: the benchmark. The pipeline ([T3](closed/T3.md)), both engine adapters ([T4](closed/T4.md), [T5](closed/T5.md)), the store and worker ([T7](closed/T7.md)) and the HTTP API ([T8](closed/T8.md)) are closed.
-2. T11: the Mac deployment, which the service now allows.
+1. [T17](open/T17.md) and [T18](open/T18.md) (group `t17-t18`): restore the failing devcontainer gate baseline, persist Antigravity CLI state, pin the standalone Compose CLI, enable `pytest-xdist` parallel gates, and raise the coverage gate to the shared 90% default.
+2. [T19](open/T19.md), [T20](open/T20.md) and [T21](open/T21.md) (group `t19-t21`): close input-validation, revision-pinning, SRT-formatting and CLI gaps, make `faster-whisper` Linux-only and lazy-imported with adapter-owned library versions, and isolate `DecoderGroup`, warm-job durations and `/health` database checks.
+3. [T9](open/T9.md): the benchmark and comparison subcommands.
+4. [T11](open/T11.md): the Mac deployment with launchd.
 
 These tasks are outside the sequence:
 
@@ -28,6 +30,11 @@ A host check needs a Docker daemon, a real accelerator or real host data, and ru
 - [T9](open/T9.md) — Medium. Benchmark command and result sets.
 - [T10](open/T10.md) — Medium, blocked on the CUDA machine. Production CUDA image and Compose service.
 - [T11](open/T11.md) — Medium. Mac deployment with launchd.
+- [T17](open/T17.md) — High. Devcontainer baseline, Antigravity persistence, and pinned Compose CLI.
+- [T18](open/T18.md) — Medium. Parallel test gate, 90% coverage policy, and shared test helpers.
+- [T19](open/T19.md) — High. Input validation, revision pinning, SRT cue sanitization, and CLI entry point.
+- [T20](open/T20.md) — Medium. Linux-only lazy faster-whisper adapter and adapter-owned library versions.
+- [T21](open/T21.md) — Medium. Owned DecoderGroup, accurate warm-job durations, and isolated health DB checks.
 
 ## Deferred findings
 
