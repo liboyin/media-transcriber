@@ -14,6 +14,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from shutil import SameFileError
 
 from pathlib_extensions import OverwritePolicy, StagedFile
 
@@ -142,6 +143,7 @@ def resolve_job_paths(root: Path, relative: PurePosixPath) -> JobPaths:
         InvalidPathError: If `relative` ends with `.srt` in any letter case (M26).
         MediaNotFoundError: If the media file does not exist or is not a file.
         PathOutsideRootError: If the media file or the SRT path resolves outside the root.
+        SameFileError: If the media path and SRT path identify the same file through a link (M26).
         OSError: If the root or the path cannot be resolved, for example in a symlink loop.
     """
     if relative.suffix.lower() == '.srt':
@@ -159,7 +161,17 @@ def resolve_job_paths(root: Path, relative: PurePosixPath) -> JobPaths:
     srt = media.with_suffix('.srt')
     if not srt.resolve().is_relative_to(resolved_root):
         raise PathOutsideRootError(f'The SRT path resolves outside the staging root: {srt.relative_to(root)}')
+    if _same_existing_file(resolved_media, srt):
+        raise SameFileError(f'The media file and SRT path identify the same file: {relative}')
     return JobPaths(media=media, srt=srt)
+
+
+def _same_existing_file(media: Path, srt: Path) -> bool:
+    """Return whether `srt` resolves to an existing file with the same identity as `media`."""
+    try:
+        return media.samefile(srt)
+    except FileNotFoundError:
+        return False
 
 
 def srt_exists(paths: JobPaths) -> bool:

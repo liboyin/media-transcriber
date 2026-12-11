@@ -24,13 +24,16 @@ from fake_engine import FakeAdapter, FakeModel
 
 import media_transcriber
 import media_transcriber.__main__ as entrypoint
+import media_transcriber.api as api_module
 from media_transcriber import faster_whisper_adapter
 from media_transcriber.api import Components
 from media_transcriber.engine import Segment
+from media_transcriber.store import Store
 
 # Shortened so that a stalled request does not cost each test uvicorn's full 5 seconds.
 REQUEST_SHUTDOWN_SECONDS = 0.2
 FATAL_PAUSE_SECONDS = 0.2
+DATABASE_CHECK_SECONDS = 0.2
 POLL_SECONDS = 0.01
 TEXT = 'hello'
 
@@ -71,6 +74,17 @@ def main() -> None:
     print(f'PACKAGE {media_transcriber.__file__}', flush=True)
     adapter = FakeAdapter(name=faster_whisper_adapter.ENGINE, model=controlled_model(control))
     components = Components(adapters={adapter.name: adapter}, clock=controlled_clock(control))
+    real_check = Store.check
+
+    def controlled_check(store: Store) -> None:
+        if (control / 'hold-health').exists():
+            (control / 'health-entered').touch()
+            while (control / 'hold-health').exists():
+                time.sleep(POLL_SECONDS)
+        real_check(store)
+
+    Store.check = controlled_check  # type: ignore[method-assign]
+    api_module._DATABASE_CHECK_SECONDS = DATABASE_CHECK_SECONDS
     real_create_app = entrypoint.create_app
     entrypoint.create_app = lambda settings: real_create_app(
         dataclasses.replace(settings, fatal_pause=FATAL_PAUSE_SECONDS), lambda _settings: components,

@@ -389,6 +389,21 @@ def test_a_directory_at_the_srt_path_fails_filesystem(service: Service) -> None:
     assert service.failure(job_id) == ('staging', 'filesystem')
 
 
+def test_an_srt_link_to_the_media_file_fails_filesystem_without_clearing_prior_failures(service: Service) -> None:
+    """An SRT symlink pointing to the media file fails `filesystem` instead of ending `existing` (M26)."""
+    first_id = service.submit('video.wav')
+    service.worker.step(service.store)
+    assert service.failure(first_id) == ('staging', 'missing')
+
+    service.media('video.wav')
+    (service.root / 'video.srt').symlink_to('video.wav')
+    second_id = service.submit('video.wav')
+    service.worker.step(service.store)
+
+    assert service.failure(second_id) == ('staging', 'filesystem')
+    assert len(service.store.list_failures()) == 2
+
+
 def test_undecodable_media_fails_decoding_without_model_work(service: Service) -> None:
     """A file ffmpeg cannot decode fails in the phase `decoding`, before any load."""
     (service.root / 'bad.wav').write_bytes(b'not audio')

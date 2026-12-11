@@ -214,6 +214,24 @@ def test_resolve_job_paths_rejects_an_srt_symlink_that_leads_outside_the_root(
     assert not (outside / 'secret.srt').exists()
 
 
+@pytest.mark.parametrize('kind', ['srt-symlink', 'media-symlink', 'hard-link'])
+def test_resolve_job_paths_rejects_links_where_media_and_srt_identify_one_file(root: Path, kind: str) -> None:
+    """Symlinks or hard links that make media and SRT point to one file are rejected (DESIGN M26)."""
+    media = root / 'show' / 'episode.mp4'
+    srt = root / 'show' / 'episode.srt'
+    if kind == 'srt-symlink':
+        srt.symlink_to('episode.mp4')
+    elif kind == 'media-symlink':
+        media.unlink()
+        srt.write_text('subtitle')
+        media.symlink_to('episode.srt')
+    else:
+        srt.hardlink_to(media)
+
+    with pytest.raises(OSError, match='same file'):
+        job(root)
+
+
 def test_srt_exists_is_false_without_an_srt(root: Path) -> None:
     """With no file at the SRT path, the job goes on to transcription."""
     assert testee.srt_exists(job(root)) is False

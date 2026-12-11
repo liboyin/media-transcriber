@@ -161,6 +161,14 @@ def test_load_profiles_reports_a_missing_file(tmp_path: Path) -> None:
         testee.load_profiles(tmp_path / 'absent.toml', 'linux')
 
 
+def test_load_profiles_reports_a_non_utf8_file_as_settings_error(tmp_path: Path) -> None:
+    """A profiles file encoded as UTF-16 raises SettingsError instead of an uncaught UnicodeDecodeError."""
+    path = tmp_path / 'profiles.toml'
+    path.write_bytes(PROFILE.encode('utf-16'))
+    with pytest.raises(testee.SettingsError, match='cannot be read'):
+        testee.load_profiles(path, 'linux')
+
+
 @pytest.mark.parametrize('database', ['/staging/t.sqlite3', '/staging', '/staging/sub/../t.sqlite3'])
 def test_from_environ_rejects_a_database_inside_the_staging_directory(database: str) -> None:
     """The SQLite database is never on the staging share, checked syntactically at startup (section 9, M27)."""

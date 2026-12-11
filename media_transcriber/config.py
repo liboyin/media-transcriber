@@ -71,7 +71,7 @@ def load_profiles(path: Path | None, platform: str) -> ProfileSet:
     try:
         with path.open('rb') as file:
             document = tomllib.load(file)
-    except (OSError, tomllib.TOMLDecodeError) as error:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise SettingsError(f'The profiles file {path} cannot be read: {error}') from None
     unknown = set(document) - _FILE_KEYS
     if unknown:

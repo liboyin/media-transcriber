@@ -11,12 +11,12 @@ import contextlib
 import importlib.metadata
 import logging
 import os
+import queue
 import sqlite3
 import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Annotated
@@ -114,19 +114,83 @@ def _retrieve_exception(future: asyncio.Future[None]) -> None:
         future.result()
 
 
-def _close_executor(
-    executor: ThreadPoolExecutor, close_store: Callable[[], None], timeout: float,
-) -> None:
-    """Close an executor's thread-local store within `timeout`, abandoning the thread if it is wedged."""
-    future = executor.submit(close_store)
-    timed_out = False
-    try:
-        future.result(timeout=timeout)
-    except TimeoutError:
-        timed_out = True
-        logger.warning('Timed out closing a database connection during shutdown; abandoning its thread')
-    finally:
-        executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
+def _set_result[T](future: asyncio.Future[T], value: T) -> None:
+    """Resolve `future` unless its caller already cancelled it."""
+    with contextlib.suppress(asyncio.InvalidStateError):
+        future.set_result(value)
+
+
+def _set_exception[T](future: asyncio.Future[T], error: BaseException) -> None:
+    """Fail `future` with `error` unless its caller already cancelled it."""
+    with contextlib.suppress(asyncio.InvalidStateError):
+        future.set_exception(error)
+
+
+class _DatabaseThread:
+    """One dedicated daemon thread owning a SQLite `Store` (DESIGN 5.9, 5.11, M31).
+
+    Unlike `ThreadPoolExecutor`, a daemon `threading.Thread` is not joined unconditionally by
+    `concurrent.futures.thread._python_exit` at interpreter exit. Normal shutdown closes the store
+    and joins the thread within `timeout`, while a wedged database call can be abandoned after
+    `timeout` without keeping the process alive on `SIGINT` or `SIGTERM`.
+    """
+
+    def __init__(self, name: str, open_store: Callable[[], Store]) -> None:
+        """Prepare the work queue; the daemon thread starts on its first submitted operation."""
+        self._open_store = open_store
+        self._store: Store | None = None
+        self._work: queue.SimpleQueue[Callable[[], None] | None] = queue.SimpleQueue()
+        self._thread = threading.Thread(target=self._loop, name=name, daemon=True)
+        self._started = False
+        self._lock = threading.Lock()
+
+    def _loop(self) -> None:
+        """Run submitted tasks in order until `stop` sends `None`, then close the thread's store."""
+        try:
+            while (task := self._work.get()) is not None:
+                task()
+        finally:
+            if self._store is not None:
+                self._store.close()
+                self._store = None
+
+    def _store_instance(self) -> Store:
+        """Return this thread's store, opening it lazily inside an operation so errors report cleanly."""
+        if self._store is None:
+            self._store = self._open_store()
+        return self._store
+
+    def submit[T](self, operation: Callable[[Store], T], loop: asyncio.AbstractEventLoop) -> asyncio.Future[T]:
+        """Queue `operation` on this thread and return an `asyncio.Future` resolved on `loop`."""
+        future: asyncio.Future[T] = loop.create_future()
+
+        def run() -> None:
+            try:
+                value = operation(self._store_instance())
+            except Exception as error:
+                loop.call_soon_threadsafe(_set_exception, future, error)
+            else:
+                loop.call_soon_threadsafe(_set_result, future, value)
+
+        with self._lock:
+            if not self._started:
+                self._started = True
+                self._thread.start()
+        self._work.put(run)
+        return future
+
+    def stop(self, timeout: float) -> None:
+        """Ask the thread to close its store and exit within `timeout`, abandoning it if wedged."""
+        with self._lock:
+            if not self._started:
+                return
+        self._work.put(None)
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            logger.warning(
+                'Timed out closing database thread %s during shutdown; abandoning its daemon thread',
+                self._thread.name,
+            )
 
 
 class _Runtime:
@@ -150,9 +214,8 @@ class _Runtime:
             pause_wait=settings.pause_wait, decoders=self.decoders,
         )
         self.worker_thread = threading.Thread(target=self.worker.run, name='transcriber-worker', daemon=True)
-        self._local = threading.local()
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='api-db')
-        self._health_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='health-db')
+        self._api_db = _DatabaseThread('api-db', self._open_store)
+        self._health_db = _DatabaseThread('health-db', self._open_health_store)
         self._health_probe: asyncio.Future[None] | None = None
 
     def _accelerator(self, engine: str) -> bool:
@@ -195,47 +258,22 @@ class _Runtime:
             self.components.exit_process(1)
 
     def _open_store(self) -> Store:
-        """Open a store for the calling thread."""
+        """Open a store with the default busy timeout for the calling thread."""
         return Store(self.settings.database, self.components.clock)
 
-    def _api_store(self) -> Store:
-        """Return the API database thread's store, opening it on first use."""
-        store: Store | None = getattr(self._local, 'store', None)
-        if store is None:
-            store = self._local.store = self._open_store()
-        return store
-
-    def _health_store(self) -> Store:
-        """Return the health database thread's short-timeout store, opening it on first use (M31).
-
-        Opening lazily inside an operation makes an open failure an ordinary `sqlite3.Error` or
-        `RuntimeError` of that operation, which `/health` reports as 503, and lets later probes retry.
-        """
-        store: Store | None = getattr(self._local, 'store', None)
-        if store is None:
-            store = self._local.store = Store(
-                self.settings.database, self.components.clock, timeout=_DATABASE_CHECK_SECONDS,
-            )
-        return store
-
-    def _close_thread_store(self) -> None:
-        """Close the calling executor thread's store, if it was ever opened."""
-        store: Store | None = getattr(self._local, 'store', None)
-        if store is not None:
-            store.close()
-            self._local.store = None
+    def _open_health_store(self) -> Store:
+        """Open a short-timeout store for `/health` writability checks (M31)."""
+        return Store(self.settings.database, self.components.clock, timeout=_DATABASE_CHECK_SECONDS)
 
     async def db[T](self, operation: Callable[[Store], T]) -> T:
         """Run a store operation on the API's database thread."""
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, lambda: operation(self._api_store()))
+        return await self._api_db.submit(operation, asyncio.get_running_loop())
 
     async def check_database(self) -> None:
         """Check database writability on the dedicated health thread without stacking probes (M31)."""
         probe = self._health_probe
         if probe is None or probe.done():
-            loop = asyncio.get_running_loop()
-            probe = loop.run_in_executor(self._health_executor, lambda: self._health_store().check())
+            probe = self._health_db.submit(Store.check, asyncio.get_running_loop())
             probe.add_done_callback(_retrieve_exception)
             self._health_probe = probe
         await asyncio.wait_for(asyncio.shield(probe), _DATABASE_CHECK_SECONDS)
@@ -260,9 +298,9 @@ class _Runtime:
             logger.warning('%s did not stop within the shutdown grace; abandoning it and killing %d decoders',
                            self.worker_thread.name, killed)
         try:
-            _close_executor(self._executor, self._close_thread_store, _DATABASE_CHECK_SECONDS)
+            self._api_db.stop(_DATABASE_CHECK_SECONDS)
         finally:
-            _close_executor(self._health_executor, self._close_thread_store, _DATABASE_CHECK_SECONDS)
+            self._health_db.stop(_DATABASE_CHECK_SECONDS)
 
 
 def create_app(

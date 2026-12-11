@@ -4,6 +4,7 @@ The application's lifespan starts a real worker thread on test-owned staging and
 the client's context, which stops and joins that thread, and the fixture asserts that it has ended.
 """
 
+import asyncio
 import builtins
 import importlib.metadata
 import logging
@@ -387,10 +388,10 @@ def test_health_write_lock_timeout_leaves_read_endpoints_responsive_and_avoids_s
 
 
 def test_health_uses_a_short_sqlite_busy_timeout_under_real_write_lock(harness: Harness) -> None:
-    """When a writer holds `BEGIN IMMEDIATE`, `/health` returns 503 quickly while `GET /jobs` returns 200 (M31)."""
+    """When a writer holds `BEGIN IMMEDIATE`, `/health` and its native check fail quickly while reads succeed (M31)."""
     with (
         patch.object(testee, '_DATABASE_CHECK_SECONDS', 0.05),
-        patch.object(store_module, '_BUSY_TIMEOUT_SECONDS', 0.6),
+        patch.object(store_module, '_BUSY_TIMEOUT_SECONDS', 2.0),
     ):
         for running in run_api(harness):
             running.wait_for_first_check()
@@ -399,11 +400,13 @@ def test_health_uses_a_short_sqlite_busy_timeout_under_real_write_lock(harness: 
                 try:
                     started = time.perf_counter()
                     status, body = running.health()
-                    elapsed = time.perf_counter() - started
                     assert status == 503
                     assert body['database']['ok'] is False
-                    assert elapsed < 0.4
                     assert running.client.get('/jobs').status_code == 200
+                    # Prove the native SQLite check itself honored the short timeout while the write lock is still held.
+                    probe = running.runtime()._health_probe
+                    poll_until(probe.done, 'the native health SQLite check to abort on its short timeout', timeout=0.5)
+                    assert time.perf_counter() - started < 0.5
                 finally:
                     writer.execute('ROLLBACK')
             assert running.health()[0] == 200
@@ -524,8 +527,8 @@ def test_the_fatal_exit_happens_even_when_the_pause_fails(harness: Harness) -> N
     with pytest.raises(RuntimeError, match='interrupted pause'):
         runtime._fatal(sqlite3.OperationalError('broken'))
     assert exits == [1]
-    runtime._executor.shutdown()
-    runtime._health_executor.shutdown()
+    runtime._api_db.stop(0.1)
+    runtime._health_db.stop(0.1)
 
 
 def test_the_default_exit_ends_the_process_at_once(process_exits: ProcessExits) -> None:
@@ -577,22 +580,38 @@ def test_shutdown_abandons_a_job_that_outlasts_the_grace_without_poisoning_anoth
 def test_stop_bounds_waiting_on_a_wedged_database_executor(
     harness: Harness, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Shutdown abandons a wedged database executor after the check timeout instead of hanging (M31)."""
+    """Shutdown abandons a wedged database thread after the check timeout instead of hanging (M31)."""
     runtime = testee._Runtime(harness.settings, harness.components(harness.settings))
     runtime.start()
     entered, release = threading.Event(), threading.Event()
-    wedged = runtime._health_executor.submit(lambda: (entered.set(), release.wait(WAIT_SECONDS)))
-    assert entered.wait(WAIT_SECONDS)
+    loop = asyncio.new_event_loop()
     try:
+        wedged = runtime._health_db.submit(lambda _store: (entered.set(), release.wait(WAIT_SECONDS)), loop)
+        assert entered.wait(WAIT_SECONDS)
         with (
             patch.object(testee, '_DATABASE_CHECK_SECONDS', 0.02),
             caplog.at_level(logging.WARNING, logger=testee.__name__),
         ):
             runtime.stop()
-        assert 'Timed out closing a database connection during shutdown' in caplog.text
+        assert 'Timed out closing database thread health-db during shutdown' in caplog.text
     finally:
         release.set()
-        wedged.result(timeout=WAIT_SECONDS)
-        runtime._health_executor.shutdown(wait=True)
+        runtime._health_db._thread.join(WAIT_SECONDS)
+        loop.run_until_complete(asyncio.sleep(0))
+        assert wedged.done()
+        loop.close()
     runtime.worker_thread.join(WAIT_SECONDS)
     assert not runtime.worker_thread.is_alive()
+
+
+def test_database_thread_cleans_up_when_opening_its_store_fails(harness: Harness) -> None:
+    """A database thread whose `open_store` raises still stops cleanly without an open connection."""
+    db_thread = testee._DatabaseThread('failing-db', lambda: (_ for _ in ()).throw(RuntimeError('bad schema')))
+    loop = asyncio.new_event_loop()
+    try:
+        with pytest.raises(RuntimeError, match='bad schema'):
+            loop.run_until_complete(db_thread.submit(Store.check, loop))
+    finally:
+        db_thread.stop(WAIT_SECONDS)
+        loop.close()
+    assert not db_thread._thread.is_alive()

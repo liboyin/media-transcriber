@@ -262,7 +262,11 @@ def test_library_version_reports_installed_or_absent_distribution(
 ) -> None:
     """The adapter reports mlx-whisper's installed version, or None when it is absent."""
     adapter = testee.MlxWhisperAdapter(tmp_path)
-    assert adapter.library_version() is None
-
     monkeypatch.setattr(importlib.metadata, 'version', lambda name: '0.4.3' if name == 'mlx-whisper' else '0.0.0')
     assert adapter.library_version() == '0.4.3'
+
+    def missing(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, 'version', missing)
+    assert adapter.library_version() is None

@@ -125,6 +125,24 @@ def test_cli_exits_with_status_2_and_no_traceback_on_settings_error(
     assert 'TRANSCRIBER_STAGING_DIR must be set' in done.stderr
     assert 'Traceback' not in done.stderr
 
+    bad_profiles = tmp_path / 'profiles.toml'
+    bad_profiles.write_bytes('default = "a"\n'.encode('utf-16'))
+    utf16_done = subprocess.run(
+        [sys.executable, '-m', 'media_transcriber'],
+        cwd=tmp_path,
+        env={
+            'PATH': os.environ['PATH'], 'PYTHONPATH': str(PACKAGE_DIR.parent),
+            'TRANSCRIBER_STAGING_DIR': str(tmp_path / 'staging'),
+            'TRANSCRIBER_DATABASE': str(tmp_path / 'db.sqlite3'),
+            'TRANSCRIBER_WEIGHTS_DIR': str(tmp_path / 'weights'),
+            'TRANSCRIBER_PROFILES_FILE': str(bad_profiles),
+        },
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=WAIT_SECONDS,
+    )
+    assert utf16_done.returncode == 2
+    assert 'cannot be read' in utf16_done.stderr
+    assert 'Traceback' not in utf16_done.stderr
+
 
 def wait_until(condition: Callable[[], bool], description: str) -> None:
     """Wait for a condition that another process brings about, failing the test after a bound."""
@@ -290,6 +308,26 @@ def test_sigterm_ends_an_idle_service_gracefully(lifecycle: Lifecycle) -> None:
     service.terminate()
     assert_stopped_gracefully(service, service.wait_exit())
     assert 'did not stop within the shutdown grace' not in service.output()
+
+
+@pytest.mark.parametrize('sig', [signal.SIGINT, signal.SIGTERM], ids=['sigint', 'sigterm'])
+def test_service_exits_promptly_on_signal_when_health_database_check_is_wedged(
+    lifecycle: Lifecycle, sig: signal.Signals,
+) -> None:
+    """A wedged `/health` database check returns 503 and does not block process exit on Ctrl+C or SIGTERM (M31)."""
+    service = lifecycle.start()
+    lifecycle.flag('hold-health').touch()
+    status, body = service.request('GET', '/health')
+    assert status == 503
+    assert body['database']['ok'] is False
+    assert lifecycle.flag('health-entered').exists()
+
+    service.process.send_signal(sig)
+    exit_status = service.wait_exit()
+
+    assert 'Application shutdown complete' in service.output()
+    assert 'Timed out closing database thread health-db during shutdown' in service.output()
+    assert exit_status in (0, -sig)
 
 
 def test_sigterm_lets_the_current_job_finish_within_the_grace(lifecycle: Lifecycle) -> None:
