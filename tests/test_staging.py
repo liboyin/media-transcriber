@@ -68,9 +68,10 @@ def test_validate_request_path_accepts_plain_relative_paths(path: str, expected:
 @pytest.mark.parametrize('path', [
     '', '.', './', '/show/episode.mp4', '../episode.mp4', 'show/../../episode.mp4', 'show/..',
     '.hidden.mp4', 'show/.staging-abc/episode.mp4', testee.MARKER_NAME, 'show\\episode.mp4', 'show/epi\0sode.mp4',
+    'episode.srt', 'show/episode.srt', 'show/episode.SRT', 'show/episode.Srt',
 ])
 def test_validate_request_path_rejects_unsafe_paths(path: str) -> None:
-    """Empty, absolute, parent, hidden, backslash and NUL paths are rejected before any filesystem access."""
+    """Empty, absolute, parent, hidden, backslash, NUL and .srt paths are rejected without filesystem access."""
     with pytest.raises(testee.InvalidPathError):
         testee.validate_request_path(path)
 
@@ -143,6 +144,15 @@ def test_resolve_job_paths_reports_missing_media(root: Path) -> None:
     """A media file that does not exist raises MediaNotFoundError, the `missing` category."""
     with pytest.raises(testee.MediaNotFoundError):
         job(root, 'show/absent.mp4')
+
+
+@pytest.mark.parametrize('name', ['episode.srt', 'episode.SRT'])
+def test_resolve_job_paths_rejects_an_srt_media_path(root: Path, name: str) -> None:
+    """An .srt path is rejected even if a file exists there, so media and SRT never alias one file (M26)."""
+    (root / 'show' / name).write_text('subtitle')
+
+    with pytest.raises(testee.InvalidPathError, match='.srt'):
+        testee.resolve_job_paths(root, PurePosixPath(f'show/{name}'))
 
 
 def test_resolve_job_paths_reports_a_directory_as_missing_media(root: Path) -> None:

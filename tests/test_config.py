@@ -12,23 +12,27 @@ REQUIRED = {
     'TRANSCRIBER_STAGING_DIR': '/staging', 'TRANSCRIBER_DATABASE': '/db/t.sqlite3', 'TRANSCRIBER_WEIGHTS_DIR': '/w',
 }
 
-TWO_PROFILES = '''
+REV_1 = '1' * 40
+REV_2 = '2' * 40
+REV_A = 'a' * 40
+
+TWO_PROFILES = f'''
 default = "fast"
 
 [[profiles]]
 name = "slow"
 engine = "faster-whisper"
 model = "org/slow"
-revision = "r1"
+revision = "{REV_1}"
 precision = "float32"
 
 [[profiles]]
 name = "fast"
 engine = "mlx-whisper"
 model = "org/fast"
-revision = "r2"
+revision = "{REV_2}"
 precision = "float16"
-decoding = { beam_size = 5, temperature = 0.0, prompt = "x", fp16 = true }
+decoding = {{ beam_size = 5, temperature = 0.0, prompt = "x", fp16 = true }}
 '''
 
 
@@ -101,8 +105,8 @@ def test_load_profiles_reads_every_field_in_order(tmp_path: Path) -> None:
     profiles = testee.load_profiles(write(tmp_path, TWO_PROFILES), 'linux')
     assert profiles.default == 'fast'
     assert list(profiles.profiles.values()) == [
-        Profile('slow', 'faster-whisper', 'org/slow', 'r1', 'float32'),
-        Profile('fast', 'mlx-whisper', 'org/fast', 'r2', 'float16',
+        Profile('slow', 'faster-whisper', 'org/slow', REV_1, 'float32'),
+        Profile('fast', 'mlx-whisper', 'org/fast', REV_2, 'float16',
                 {'beam_size': 5, 'temperature': 0.0, 'prompt': 'x', 'fp16': True}),
     ]
 
@@ -113,7 +117,10 @@ def test_load_profiles_defaults_to_the_first_profile(tmp_path: Path) -> None:
     assert profiles.default == 'slow'
 
 
-PROFILE = '[[profiles]]\nname = "a"\nengine = "faster-whisper"\nmodel = "m"\nrevision = "r"\nprecision = "float32"\n'
+PROFILE = (
+    f'[[profiles]]\nname = "a"\nengine = "faster-whisper"\nmodel = "m"\n'
+    f'revision = "{REV_A}"\nprecision = "float32"\n'
+)
 
 
 @pytest.mark.parametrize(('text', 'message'), [
@@ -128,8 +135,14 @@ PROFILE = '[[profiles]]\nname = "a"\nengine = "faster-whisper"\nmodel = "m"\nrev
     (PROFILE.replace('"float32"', '""'), '`precision`'),
     (PROFILE.replace('"float32"', '32'), '`precision`'),
     (PROFILE.replace('faster-whisper', 'whisper.cpp'), 'unknown engine'),
+    (PROFILE.replace(REV_A, 'main'), '40-character lowercase hex commit hash'),
+    (PROFILE.replace(REV_A, 'A' * 40), '40-character lowercase hex commit hash'),
+    (PROFILE.replace(REV_A, '../outside'), '40-character lowercase hex commit hash'),
     (PROFILE + 'decoding = "greedy"\n', '`decoding`'),
     (PROFILE + 'decoding = { beams = [1, 2] }\n', '`decoding`'),
+    (PROFILE + 'decoding = { temperature = nan }\n', 'finite numbers'),
+    (PROFILE + 'decoding = { temperature = inf }\n', 'finite numbers'),
+    (PROFILE + 'decoding = { temperature = -inf }\n', 'finite numbers'),
     (PROFILE + PROFILE, 'twice'),
     ('default = "b"\n' + PROFILE, "default 'b'"),
     ('default = ["a"]\n' + PROFILE, "default \\['a'\\]"),
@@ -146,3 +159,10 @@ def test_load_profiles_reports_a_missing_file(tmp_path: Path) -> None:
     """A profiles file that does not exist fails at startup."""
     with pytest.raises(testee.SettingsError, match='cannot be read'):
         testee.load_profiles(tmp_path / 'absent.toml', 'linux')
+
+
+@pytest.mark.parametrize('database', ['/staging/t.sqlite3', '/staging', '/staging/sub/../t.sqlite3'])
+def test_from_environ_rejects_a_database_inside_the_staging_directory(database: str) -> None:
+    """The SQLite database is never on the staging share, checked syntactically at startup (section 9, M27)."""
+    with pytest.raises(testee.SettingsError, match='TRANSCRIBER_DATABASE'):
+        testee.Settings.from_environ({**REQUIRED, 'TRANSCRIBER_DATABASE': database})

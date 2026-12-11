@@ -5,6 +5,7 @@ parameters, so tests never depend on the process environment.
 """
 
 import math
+import os
 import sys
 import tomllib
 from collections.abc import Mapping
@@ -14,6 +15,7 @@ from typing import Self
 
 from media_transcriber import faster_whisper_adapter, mlx_whisper_adapter
 from media_transcriber.engine import Profile
+from media_transcriber.weights import is_commit_hash
 
 __all__ = ['ENGINES', 'ProfileSet', 'Settings', 'SettingsError', 'baseline_profile', 'load_profiles']
 
@@ -109,12 +111,21 @@ def _profile(path: Path, index: int, table: object) -> Profile:
         values[name] = value
     if values['engine'] not in ENGINES:
         raise SettingsError(f'{where} names the unknown engine {values["engine"]!r}; known: {sorted(ENGINES)}')
+    if not is_commit_hash(values['revision']):
+        raise SettingsError(
+            f'{where} needs `revision` as a 40-character lowercase hex commit hash, got {values["revision"]!r}'
+        )
     decoding = table.get('decoding', {})
-    if not isinstance(decoding, dict) or not all(
-        isinstance(value, str | int | float | bool) for value in decoding.values()
-    ):
-        raise SettingsError(f'{where} needs `decoding` as a table of strings, numbers and booleans')
+    if not isinstance(decoding, dict) or not all(_is_decoding_value(value) for value in decoding.values()):
+        raise SettingsError(f'{where} needs `decoding` as a table of strings, finite numbers and booleans')
     return Profile(**values, decoding=decoding)
+
+
+def _is_decoding_value(value: object) -> bool:
+    """Return whether `value` is a JSON-representable scalar decoding setting (M27)."""
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, str | int | bool)
 
 
 @dataclass(frozen=True)
@@ -154,6 +165,16 @@ class Settings:
     marker_check_interval: float = 10.0
     idle_wait: float = field(default=30.0)
     pause_wait: float = 5.0
+
+    def __post_init__(self) -> None:
+        """Refuse a database path inside the staging directory without touching the share (section 9, M27)."""
+        staging = Path(os.path.abspath(self.staging_dir))
+        database = Path(os.path.abspath(self.database))
+        if database.is_relative_to(staging):
+            raise SettingsError(
+                f'TRANSCRIBER_DATABASE ({self.database}) must not be inside '
+                f'TRANSCRIBER_STAGING_DIR ({self.staging_dir})'
+            )
 
     @classmethod
     def from_environ(cls, environ: Mapping[str, str], platform: str = sys.platform) -> Self:

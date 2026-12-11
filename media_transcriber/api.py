@@ -252,7 +252,7 @@ def create_app(
             await asyncio.to_thread(runtime.stop)
 
     app = FastAPI(
-        title='media-transcriber', version='0.0.1', lifespan=lifespan,
+        title='media-transcriber', version=importlib.metadata.version('media-transcriber'), lifespan=lifespan,
         description='Transcribes media on a staging share into SRT subtitles. LAN-only and unauthenticated; '
                     'see DESIGN.md.',
     )

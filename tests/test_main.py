@@ -78,14 +78,52 @@ def test_main_fails_without_settings() -> None:
 
 def test_running_the_package_calls_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`python3 -m media_transcriber` runs main with the process environment."""
-    monkeypatch.setenv('TRANSCRIBER_STAGING_DIR', str(tmp_path))
+    monkeypatch.setenv('TRANSCRIBER_STAGING_DIR', str(tmp_path / 'staging'))
     for name, value in REQUIRED.items():
         monkeypatch.setenv(name, str(tmp_path / value))
+    monkeypatch.setattr(sys, 'argv', ['media_transcriber'])
     # A fresh execution, as `python3 -m` performs; the imported module is restored afterwards.
     monkeypatch.delitem(sys.modules, 'media_transcriber.__main__')
     with patch.object(testee.uvicorn, 'run') as run, patch.object(testee.logging, 'basicConfig'):
         runpy.run_module('media_transcriber', run_name='__main__')
     run.assert_called_once()
+
+
+@pytest.mark.parametrize('argv', [['--help'], ['serve', '--help']])
+def test_cli_help_prints_usage_without_requiring_settings(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    """`--help` exits 0 and prints usage even when no environment variables are set (M32)."""
+    with pytest.raises(SystemExit) as exited:
+        testee.cli(argv, {})
+    assert exited.value.code == 0
+    assert 'serve' in capsys.readouterr().out
+
+
+def test_cli_serve_subcommand_starts_the_server(tmp_path: Path) -> None:
+    """`python3 -m media_transcriber serve` starts the same server as the bare command (M32)."""
+    environ = {**REQUIRED, 'TRANSCRIBER_STAGING_DIR': str(tmp_path / 'staging'), 'TRANSCRIBER_HOST': '127.0.0.1'}
+    with patch.object(testee.uvicorn, 'run') as run, patch.object(testee.logging, 'basicConfig'):
+        testee.cli(['serve'], environ)
+    run.assert_called_once()
+
+
+def test_cli_exits_with_status_2_and_no_traceback_on_settings_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A missing setting stops the CLI with status 2 and a clean message on stderr (M32)."""
+    with pytest.raises(SystemExit) as exited:
+        testee.cli([], {})
+    assert exited.value.code == 2
+    assert 'TRANSCRIBER_STAGING_DIR must be set' in capsys.readouterr().err
+
+    done = subprocess.run(
+        [sys.executable, '-m', 'media_transcriber'],
+        cwd=tmp_path,
+        env={'PATH': os.environ['PATH'], 'PYTHONPATH': str(PACKAGE_DIR.parent)},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=WAIT_SECONDS,
+    )
+    assert done.returncode == 2
+    assert 'TRANSCRIBER_STAGING_DIR must be set' in done.stderr
+    assert 'Traceback' not in done.stderr
 
 
 def wait_until(condition: Callable[[], bool], description: str) -> None:

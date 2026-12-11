@@ -62,3 +62,18 @@ def test_segments_to_srt_rejects_a_negative_time() -> None:
     """A segment with a negative time raises rather than producing a malformed cue."""
     with pytest.raises(ValueError, match='negative'):
         testee.segments_to_srt([Segment(-1.0, 1.0, 'x')])
+
+
+def test_segments_to_srt_drops_blank_segments_empty_lines_and_carriage_returns() -> None:
+    """Blank segments and empty interior lines are omitted, and CRLF or CR becomes LF (M32)."""
+    segments = [
+        Segment(0.0, 1.0, '   '),
+        Segment(1.0, 2.0, '\r\n\t\n'),
+        Segment(2.0, 3.0, 'first\r\n   \nsecond\rthird'),
+        Segment(3.0, 4.0, ''),
+        Segment(4.0, 5.0, 'first\nsecond\nthird'),
+    ]
+
+    assert testee.segments_to_srt(segments) == (
+        '1\n00:00:02,000 --> 00:00:05,000\nfirst\nsecond\nthird\n'
+    )

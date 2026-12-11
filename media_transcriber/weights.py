@@ -6,6 +6,7 @@ download whenever they get a name that is not a local directory, so adapters pas
 directory that this module resolves. Resolution never touches the network.
 """
 
+import re
 from pathlib import Path
 
 from huggingface_hub import snapshot_download
@@ -13,11 +14,18 @@ from huggingface_hub.errors import LocalEntryNotFoundError
 
 from media_transcriber.engine import Profile
 
-__all__ = ['WeightsNotFoundError', 'resolve_weights']
+__all__ = ['WeightsNotFoundError', 'is_commit_hash', 'resolve_weights']
+
+_COMMIT_HASH = re.compile(r'[0-9a-f]{40}')
 
 
 class WeightsNotFoundError(FileNotFoundError):
     """The weights directory holds no snapshot for a profile's model and revision."""
+
+
+def is_commit_hash(revision: str) -> bool:
+    """Return whether `revision` is a 40-character lowercase hexadecimal commit hash (DESIGN M22, M27)."""
+    return _COMMIT_HASH.fullmatch(revision) is not None
 
 
 def resolve_weights(weights_dir: Path, profile: Profile) -> Path:
@@ -35,8 +43,14 @@ def resolve_weights(weights_dir: Path, profile: Profile) -> Path:
 
     Raises:
         WeightsNotFoundError: If the snapshot is not in the weights directory.
-        ValueError: If `profile.model` is not a valid repository identifier.
+        ValueError: If `profile.model` is not a valid repository identifier or `profile.revision`
+            is not a 40-character lowercase hexadecimal commit hash (M27).
     """
+    if not is_commit_hash(profile.revision):
+        raise ValueError(
+            f'Profile {profile.name} revision must be a 40-character lowercase hex commit hash, '
+            f'got {profile.revision!r}'
+        )
     try:
         snapshot = snapshot_download(
             repo_id=profile.model, revision=profile.revision, cache_dir=weights_dir, local_files_only=True,

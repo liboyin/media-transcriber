@@ -10,7 +10,7 @@ Transcribe media on a shared staging area into SRT subtitles, as a LAN-only HTTP
 
 - The governance framework, the devcontainer and the gates are in place ([T1](tasks/closed/T1.md), [T16](tasks/closed/T16.md), [T17](tasks/closed/T17.md), [T18](tasks/closed/T18.md)).
 - The engine interface, the transcription pipeline ([T3](tasks/closed/T3.md)), the staging layer ([T6](tasks/closed/T6.md)), and the faster-whisper ([T4](tasks/closed/T4.md)) and MLX Whisper ([T5](tasks/closed/T5.md)) adapters exist.
-- The job store and the worker ([T7](tasks/closed/T7.md)), and the HTTP API with its entry point ([T8](tasks/closed/T8.md)), exist. The service has not yet run against the real share or a real accelerator, and no deployment exists yet. [tasks/TODO.md](tasks/TODO.md) gives the order of the work.
+- The job store and the worker ([T7](tasks/closed/T7.md)), the HTTP API with its entry point ([T8](tasks/closed/T8.md)), and input-validation and CLI hardening ([T19](tasks/closed/T19.md)) exist. The service has not yet run against the real share or a real accelerator, and no deployment exists yet. [tasks/TODO.md](tasks/TODO.md) gives the order of the work.
 - The CUDA machine is not available yet (DESIGN decision M15).
 
 ## Security / trust model
@@ -57,7 +57,7 @@ The service reads its settings from the environment when it starts. An empty var
 | Variable | Meaning | Default |
 |---|---|---|
 | `TRANSCRIBER_STAGING_DIR` | The staging root, which holds the marker `.media-transcriber-root` | required |
-| `TRANSCRIBER_DATABASE` | The SQLite file. Never put it on the share | required |
+| `TRANSCRIBER_DATABASE` | The SQLite file. Must lie outside `TRANSCRIBER_STAGING_DIR` and never on the share | required |
 | `TRANSCRIBER_WEIGHTS_DIR` | The weights directory, laid out as a Hugging Face cache (DESIGN M22) | required |
 | `TRANSCRIBER_PROFILES_FILE` | The TOML file of engine profiles | the platform's baseline profile |
 | `TRANSCRIBER_HOST` | The address that the server binds | `0.0.0.0` |
@@ -65,7 +65,7 @@ The service reads its settings from the environment when it starts. An empty var
 | `TRANSCRIBER_JOB_RETENTION_DAYS` | How long a finished job stays readable | `7` |
 | `TRANSCRIBER_SHUTDOWN_GRACE` | Seconds that shutdown waits for the current job | `30` |
 
-**The profiles file** (DESIGN M24) lists each profile in a `[[profiles]]` table. `default` names the profile that a request without one runs, and the first profile is the default without it. `decoding` is optional. Without the file, the service offers the baseline of its platform: `mlx-whisper-large-v3` on macOS and `faster-whisper-large-v3` elsewhere.
+**The profiles file** (DESIGN M24, M27) lists each profile in a `[[profiles]]` table. `default` names the profile that a request without one runs, and the first profile is the default without it. Each `revision` must be a 40-character lowercase hexadecimal commit hash, and `decoding` is optional with finite numbers, booleans or strings. Without the file, the service offers the baseline of its platform: `mlx-whisper-large-v3` on macOS and `faster-whisper-large-v3` elsewhere.
 
 ```toml
 default = "mlx-whisper-large-v3"
@@ -97,6 +97,7 @@ TRANSCRIBER_STAGING_DIR=/path/to/staging TRANSCRIBER_DATABASE=/path/to/transcrib
 TRANSCRIBER_WEIGHTS_DIR=/path/to/weights python3 -m media_transcriber
 ```
 
+- Pass `--help` to inspect CLI usage, or pass the optional `serve` subcommand (`python3 -m media_transcriber serve`). Invalid settings exit with status 2.
 - Never run it against the real share from the devcontainer. A run against the real share is a host check.
 - FastAPI publishes the request and response schemas at `/docs`.
 - `/health` returns 503 until the worker's first marker check, and while the marker is missing.

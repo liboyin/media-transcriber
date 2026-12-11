@@ -84,7 +84,8 @@ def validate_request_path(path: str) -> PurePosixPath:
 
     Raises:
         InvalidPathError: If the path is empty, absolute, contains a NUL character or a
-            backslash, or has a component that is `..` or hidden (starts with a dot).
+            backslash, has a component that is `..` or hidden (starts with a dot), or ends
+            with `.srt` in any letter case (M26).
     """
     if '\0' in path or '\\' in path:
         raise InvalidPathError(f'A request path cannot contain a NUL character or a backslash: {path!r}')
@@ -96,6 +97,8 @@ def validate_request_path(path: str) -> PurePosixPath:
     # A hidden component also covers `..`, and the hidden `.staging-*` directories of publication.
     if any(part.startswith('.') for part in relative.parts):
         raise InvalidPathError(f'A request path cannot contain `..` or a hidden component: {path!r}')
+    if relative.suffix.lower() == '.srt':
+        raise InvalidPathError(f'A request path must name a media file, not an SRT file: {path!r}')
     return relative
 
 
@@ -136,10 +139,13 @@ def resolve_job_paths(root: Path, relative: PurePosixPath) -> JobPaths:
         The job's paths.
 
     Raises:
+        InvalidPathError: If `relative` ends with `.srt` in any letter case (M26).
         MediaNotFoundError: If the media file does not exist or is not a file.
         PathOutsideRootError: If the media file or the SRT path resolves outside the root.
         OSError: If the root or the path cannot be resolved, for example in a symlink loop.
     """
+    if relative.suffix.lower() == '.srt':
+        raise InvalidPathError(f'A media path cannot have the .srt suffix: {relative}')
     resolved_root = root.resolve(strict=True)
     media = root / relative
     try:

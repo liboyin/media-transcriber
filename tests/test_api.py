@@ -5,6 +5,7 @@ the client's context, which stops and joins that thread, and the fixture asserts
 """
 
 import builtins
+import importlib.metadata
 import logging
 import os
 import sqlite3
@@ -181,6 +182,8 @@ def test_submit_normalizes_the_path_and_runs_the_named_profile(api: Api) -> None
     pytest.param({'path': '../video.wav', 'language': 'en'}, id='parent'),
     pytest.param({'path': 'a/.hidden/video.wav', 'language': 'en'}, id='hidden'),
     pytest.param({'path': 'a\\video.wav', 'language': 'en'}, id='backslash'),
+    pytest.param({'path': 'video.srt', 'language': 'en'}, id='srt-suffix'),
+    pytest.param({'path': 'a/video.SRT', 'language': 'en'}, id='upper-srt-suffix'),
     pytest.param({'path': 'video.wav', 'language': 'en_US'}, id='malformed-tag'),
     pytest.param({'path': 'video.wav', 'language': 'tlh'}, id='unsupported-language'),
     pytest.param({'path': 'video.wav', 'language': 'en', 'profile': 'nope'}, id='unknown-profile'),
@@ -435,6 +438,8 @@ def test_default_components_offer_both_engines_on_the_weights_directory(harness:
     adapters = testee.default_components(harness.settings).adapters
     assert sorted(adapters) == [faster_whisper_adapter.ENGINE, mlx_whisper_adapter.ENGINE]
     assert all(adapter.weights_dir == harness.settings.weights_dir for adapter in adapters.values())  # type: ignore[attr-defined]
+    app = testee.create_app(harness.settings, harness.components)
+    assert app.version == importlib.metadata.version('media-transcriber')
 
 
 def test_the_fatal_exit_happens_even_when_the_pause_fails(harness: Harness) -> None:

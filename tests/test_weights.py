@@ -68,3 +68,20 @@ def test_resolve_weights_rejects_an_invalid_repository(tmp_path: Path, model: st
 
     with pytest.raises(ValueError, match='Repo id'):
         testee.resolve_weights(tmp_path, profile)
+
+
+@pytest.mark.parametrize('revision', [
+    'main', '', '.', '..', '../../../outside_file', '0' * 39, '0' * 41, 'A' * 40, 'g' * 40,
+])
+def test_resolve_weights_requires_a_40_character_lowercase_hex_commit_hash(tmp_path: Path, revision: str) -> None:
+    """Mutable branch refs and relative paths are rejected before the cache is consulted (DESIGN M22, M27)."""
+    weights_dir = tmp_path / 'weights'
+    add_snapshot(weights_dir, 'org/model', REVISION)
+    refs = weights_dir / 'models--org--model' / 'refs'
+    refs.mkdir(parents=True)
+    (refs / 'main').write_text(REVISION)
+    (tmp_path / 'outside_file').write_text(REVISION)
+    profile = Profile(name='p', engine='e', model='org/model', revision=revision, precision='float32')
+
+    with pytest.raises(ValueError, match='40-character lowercase hex commit hash'):
+        testee.resolve_weights(weights_dir, profile)

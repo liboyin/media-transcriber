@@ -47,15 +47,23 @@ def format_timestamp(seconds: float) -> str:
     return f'{hours:02d}:{minutes:02d}:{whole_seconds:02d},{milliseconds:03d}'
 
 
+def _clean_lines(text: str) -> list[str]:
+    """Normalize line breaks to LF, strip outer whitespace, and drop blank lines (DESIGN 5.6, M32)."""
+    normalized = text.replace('\r\n', '\n').replace('\r', '\n').strip()
+    return [line for line in normalized.split('\n') if line.strip()]
+
+
 def _merged_cues(segments: Iterable[Segment]) -> Iterator[_Cue]:
-    """Turn segments into cues, merging each run of consecutive cues with identical lines (M19).
+    """Turn segments into cues, dropping blank segments and merging consecutive identical ones (M19, M32).
 
     A merged cue keeps the first segment's start and takes the last segment's end. Text is
-    compared after outer whitespace is stripped and the text is split into lines.
+    compared after line breaks are normalized, outer whitespace is stripped, and blank lines are dropped.
     """
     previous: _Cue | None = None
     for segment in segments:
-        lines = segment.text.strip().split('\n')
+        lines = _clean_lines(segment.text)
+        if not lines:
+            continue
         if previous is not None and lines == previous.lines:
             previous.end = segment.end
             continue
