@@ -162,39 +162,43 @@ def test_decode_waveform_reaps_ffmpeg_when_the_drain_thread_cannot_start(
     assert child.stdout is not None and child.stdout.closed
 
 
-def test_kill_decoders_ends_a_running_decoder_and_forgets_it(
+def test_decoder_group_kill_ends_a_running_decoder_and_forgets_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, children: list[RecordingPopen],
 ) -> None:
-    """A shutdown's kill reaches the running ffmpeg child, which is still reaped by its own call (DESIGN 5.9)."""
-    monkeypatch.setattr(testee, '_accepting', True)  # the kill closes the registry; restored after the test
+    """A runtime's kill reaches its running ffmpeg child, which is still reaped by its own call (DESIGN 5.9, M29)."""
     monkeypatch.setattr(testee, 'CHUNK_BYTES', 1000)
     clip = write_wav(tmp_path / 'long.wav', [0] * (10 * testee.SAMPLE_RATE))
+    group = testee.DecoderGroup()
     kills: list[int] = []
 
     def checkpoint() -> None:
         if not kills:
-            kills.append(testee.kill_decoders())
+            kills.append(group.kill())
 
     with pytest.raises(testee.DecodingError) as raised:
-        testee.decode_waveform(clip, checkpoint)
+        testee.decode_waveform(clip, checkpoint, group)
 
     assert kills == [1]
     assert raised.value.returncode < 0  # ended by the kill, not by finishing
     assert_reaped(children)
-    assert testee.kill_decoders() == 0  # a finished decoder is no longer tracked
+    assert group.kill() == 0  # a finished decoder is no longer tracked
 
 
-def test_no_decoder_starts_after_kill_decoders(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, children: list[RecordingPopen],
+def test_closed_decoder_group_refuses_new_decoders_without_affecting_other_groups(
+    tmp_path: Path, children: list[RecordingPopen],
 ) -> None:
-    """A worker that resumes after the shutdown's kill cannot start a decoder that would outlive the process."""
-    monkeypatch.setattr(testee, '_accepting', True)  # restored after the test
-    assert testee.kill_decoders() == 0
+    """Closing one `DecoderGroup` blocks late decodes on that group while leaving other groups usable (M29)."""
+    clip = write_wav(tmp_path / 'clip.wav', [0, 16384])
+    closed = testee.DecoderGroup()
+    assert closed.kill() == 0
 
     with pytest.raises(testee.DecodingStoppedError):
-        testee.decode_waveform(write_wav(tmp_path / 'clip.wav', [0] * 100))
+        testee.decode_waveform(clip, decoders=closed)
 
     assert children == []
+    waveform = testee.decode_waveform(clip, decoders=testee.DecoderGroup())
+    np.testing.assert_array_equal(waveform, np.array([0.0, 0.5], dtype=np.float32))
+    assert_reaped(children)
 
 
 def test_drain_keeps_only_the_tail_of_the_stream() -> None:

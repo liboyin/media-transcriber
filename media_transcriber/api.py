@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from media_transcriber import faster_whisper_adapter, mlx_whisper_adapter
-from media_transcriber.audio import kill_decoders
+from media_transcriber.audio import DecoderGroup
 from media_transcriber.config import Settings
 from media_transcriber.engine import EngineAdapter
 from media_transcriber.languages import is_well_formed
@@ -108,8 +108,29 @@ class _JobRequest(BaseModel):
         return language
 
 
+def _retrieve_exception(future: asyncio.Future[None]) -> None:
+    """Mark a background health probe's exception retrieved when its caller already timed out."""
+    with contextlib.suppress(BaseException):
+        future.result()
+
+
+def _close_executor(
+    executor: ThreadPoolExecutor, close_store: Callable[[], None], timeout: float,
+) -> None:
+    """Close an executor's thread-local store within `timeout`, abandoning the thread if it is wedged."""
+    future = executor.submit(close_store)
+    timed_out = False
+    try:
+        future.result(timeout=timeout)
+    except TimeoutError:
+        timed_out = True
+        logger.warning('Timed out closing a database connection during shutdown; abandoning its thread')
+    finally:
+        executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
+
+
 class _Runtime:
-    """Everything the service starts: the worker thread and the API's database thread."""
+    """Everything the service starts: the worker thread and the API and health database threads."""
 
     def __init__(self, settings: Settings, components: Components) -> None:
         """Create the database if needed, check each engine's accelerator once, and build the worker.
@@ -121,15 +142,18 @@ class _Runtime:
         initialize(settings.database)
         engines = dict.fromkeys(profile.engine for profile in settings.profiles.profiles.values())
         self.accelerators = {engine: self._accelerator(engine) for engine in engines}
+        self.decoders = DecoderGroup()
         self.worker = Worker(
             open_store=self._open_store, staging_root=settings.staging_dir, profiles=settings.profiles.profiles,
             adapters=components.adapters, monotonic=components.monotonic, on_fatal=self._fatal,
             marker_check_interval=settings.marker_check_interval, idle_wait=settings.idle_wait,
-            pause_wait=settings.pause_wait,
+            pause_wait=settings.pause_wait, decoders=self.decoders,
         )
         self.worker_thread = threading.Thread(target=self.worker.run, name='transcriber-worker', daemon=True)
         self._local = threading.local()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='api-db')
+        self._health_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='health-db')
+        self._health_probe: asyncio.Future[None] | None = None
 
     def _accelerator(self, engine: str) -> bool:
         """Return whether an engine's accelerator is available, treating a failed check as unavailable."""
@@ -175,18 +199,27 @@ class _Runtime:
         return Store(self.settings.database, self.components.clock)
 
     def _api_store(self) -> Store:
-        """Return the API database thread's store, opening it on first use.
-
-        Opening lazily, inside an operation, makes a failure to open an ordinary `sqlite3.Error` of
-        that operation, which `/health` reports as 503, and lets a later call try again.
-        """
+        """Return the API database thread's store, opening it on first use."""
         store: Store | None = getattr(self._local, 'store', None)
         if store is None:
             store = self._local.store = self._open_store()
         return store
 
-    def _close_api_store(self) -> None:
-        """Close the API database thread's store, if it was ever opened."""
+    def _health_store(self) -> Store:
+        """Return the health database thread's short-timeout store, opening it on first use (M31).
+
+        Opening lazily inside an operation makes an open failure an ordinary `sqlite3.Error` or
+        `RuntimeError` of that operation, which `/health` reports as 503, and lets later probes retry.
+        """
+        store: Store | None = getattr(self._local, 'store', None)
+        if store is None:
+            store = self._local.store = Store(
+                self.settings.database, self.components.clock, timeout=_DATABASE_CHECK_SECONDS,
+            )
+        return store
+
+    def _close_thread_store(self) -> None:
+        """Close the calling executor thread's store, if it was ever opened."""
         store: Store | None = getattr(self._local, 'store', None)
         if store is not None:
             store.close()
@@ -197,12 +230,22 @@ class _Runtime:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, lambda: operation(self._api_store()))
 
+    async def check_database(self) -> None:
+        """Check database writability on the dedicated health thread without stacking probes (M31)."""
+        probe = self._health_probe
+        if probe is None or probe.done():
+            loop = asyncio.get_running_loop()
+            probe = loop.run_in_executor(self._health_executor, lambda: self._health_store().check())
+            probe.add_done_callback(_retrieve_exception)
+            self._health_probe = probe
+        await asyncio.wait_for(asyncio.shield(probe), _DATABASE_CHECK_SECONDS)
+
     def start(self) -> None:
         """Start the worker thread."""
         self.worker_thread.start()
 
     def stop(self) -> None:
-        """Ask the worker to stop, wait up to the shutdown grace for it, then close the API's database thread.
+        """Ask the worker to stop, wait up to the shutdown grace for it, then close the database threads.
 
         The grace bounds waiting, not execution. A worker still busy when it ends is abandoned: it
         records nothing more, its ffmpeg decoder is killed so that none outlives the process, and
@@ -213,13 +256,13 @@ class _Runtime:
         self.worker_thread.join(self.settings.shutdown_grace)
         if self.worker_thread.is_alive():
             self.worker.abandon()
-            killed = kill_decoders()
+            killed = self.decoders.kill()
             logger.warning('%s did not stop within the shutdown grace; abandoning it and killing %d decoders',
                            self.worker_thread.name, killed)
         try:
-            self._executor.submit(self._close_api_store).result()
+            _close_executor(self._executor, self._close_thread_store, _DATABASE_CHECK_SECONDS)
         finally:
-            self._executor.shutdown(wait=True)
+            _close_executor(self._health_executor, self._close_thread_store, _DATABASE_CHECK_SECONDS)
 
 
 def create_app(
@@ -344,7 +387,7 @@ def create_app(
         """
         database_error = None
         try:
-            await asyncio.wait_for(rt.db(lambda store: store.check()), _DATABASE_CHECK_SECONDS)
+            await rt.check_database()
         except (sqlite3.Error, RuntimeError, TimeoutError) as error:
             # RuntimeError: opening the API's store found another schema version.
             database_error = str(error) or type(error).__name__

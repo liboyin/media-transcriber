@@ -228,12 +228,15 @@ class Store:
     Args:
         path: The database file, already set up by `initialize`.
         clock: Returns the current time as epoch seconds. Injected so that tests control it.
+        timeout: SQLite busy timeout in seconds for write-lock contention. Defaults to the module's
+            busy timeout when omitted.
     """
 
-    def __init__(self, path: Path, clock: Callable[[], float]) -> None:
+    def __init__(self, path: Path, clock: Callable[[], float], *, timeout: float | None = None) -> None:
         """Open the connection. `initialize` must have created the schema."""
         self._path = path
         self._clock = clock
+        self._timeout = timeout
         self._connection: sqlite3.Connection | None = self._connect()
 
     def _connect(self) -> sqlite3.Connection:
@@ -243,7 +246,8 @@ class Store:
             RuntimeError: If the file holds a different schema version.
             sqlite3.Error: If the database cannot be opened or read.
         """
-        connection = sqlite3.connect(self._path, timeout=_BUSY_TIMEOUT_SECONDS, autocommit=True)
+        timeout = _BUSY_TIMEOUT_SECONDS if self._timeout is None else self._timeout
+        connection = sqlite3.connect(self._path, timeout=timeout, autocommit=True)
         try:
             connection.row_factory = sqlite3.Row
             version = connection.execute('PRAGMA user_version').fetchone()[0]

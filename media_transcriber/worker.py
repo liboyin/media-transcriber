@@ -26,9 +26,9 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
-from media_transcriber.audio import DecodingError, EmptyAudioError
+from media_transcriber.audio import DecoderGroup, DecodingError, EmptyAudioError
 from media_transcriber.engine import EngineAdapter, Profile, TranscriptionModel
-from media_transcriber.pipeline import run_pipeline
+from media_transcriber.pipeline import PipelineResult, run_pipeline
 from media_transcriber.rejection import RejectedTranscriptionError
 from media_transcriber.staging import (
     MARKER_NAME,
@@ -190,6 +190,13 @@ class _JobRun:
         self._spent[self.phase] = now - self._entered
         self.phase, self._entered = phase, now
 
+    def record_pipeline(self, result: PipelineResult, *, loaded_model: bool) -> None:
+        """Record completed pipeline stage timings from `PipelineResult` (DESIGN M30)."""
+        self._spent[Phase.DECODING] = result.decoding_seconds
+        if loaded_model:
+            self._spent[Phase.MODEL] = result.load_seconds
+        self._spent[Phase.TRANSCRIPTION] = result.transcription_seconds + result.serialization_seconds
+
     def durations(self, now: float) -> Durations:
         """Return the time spent in each phase, closing the current one at `now`."""
         spent = {**self._spent, self.phase: now - self._entered}
@@ -214,13 +221,14 @@ class Worker:
         idle_wait: How long to wait for a wake-up when no job is queued. It must stay below the
             staleness limit of `/health`, so that an idle worker's check stays fresh.
         pause_wait: How long to wait before checking the marker again while paused.
+        decoders: Tracks running ffmpeg children for this worker's runtime (DESIGN M29).
     """
 
     def __init__(
         self, *, open_store: Callable[[], Store], staging_root: Path, profiles: Mapping[str, Profile],
         adapters: Mapping[str, EngineAdapter], monotonic: Callable[[], float],
         on_fatal: Callable[[BaseException], None], marker_check_interval: float = 10.0, idle_wait: float = 30.0,
-        pause_wait: float = 5.0,
+        pause_wait: float = 5.0, decoders: DecoderGroup | None = None,
     ) -> None:
         """Store the collaborators. Nothing runs until `run`."""
         self._open_store = open_store
@@ -232,6 +240,7 @@ class Worker:
         self._marker_check_interval = marker_check_interval
         self._idle_wait = idle_wait
         self._pause_wait = pause_wait
+        self._decoders = decoders if decoders is not None else DecoderGroup()
         self._failed = False
         self._paused = False
         self._resident: tuple[str, str, TranscriptionModel] | None = None
@@ -390,12 +399,20 @@ class Worker:
         if srt_exists(paths):
             return JobResult(Outcome.EXISTING, srt_path=srt_path, durations=run.durations(self._monotonic()))
         self._enter(store, run, Phase.DECODING, ActivityName.DECODING)
+        loaded_model = False
+
+        def load_model() -> TranscriptionModel:
+            nonlocal loaded_model
+            model, loaded_model = self._load(store, run)
+            return model
+
         result = run_pipeline(
-            paths.media, lambda: self._load(store, run), run.job.engine_language, self._decoding_checkpoint,
-            self._monotonic,
+            paths.media, load_model, run.job.engine_language, self._decoding_checkpoint,
+            self._monotonic, self._decoders,
         )
         self._require_not_abandoned()
         self._enter(store, run, Phase.PUBLICATION, ActivityName.PUBLISHING)
+        run.record_pipeline(result, loaded_model=loaded_model)
         # The share may have changed during inference: first the marker, so that a vanished share
         # fails as `filesystem`, then containment and the media.
         self._require_marker()
@@ -409,22 +426,24 @@ class Worker:
         outcome = Outcome.TRANSCRIBED if published else Outcome.EXISTING
         return JobResult(outcome, srt_path=srt_path, durations=run.durations(self._monotonic()))
 
-    def _load(self, store: Store, run: _JobRun) -> TranscriptionModel:
-        """Return the job's model, loading its profile only if it is not resident (DESIGN 5.3, M25).
+    def _load(self, store: Store, run: _JobRun) -> tuple[TranscriptionModel, bool]:
+        """Return the job's model and whether it was freshly loaded (DESIGN 5.3, M25, M30).
 
-        Before another profile loads, the worker drops every reference to the resident model and
-        asks its adapter to release what it holds, so two models never coexist. A failed load
-        leaves no model resident.
+        When the requested profile is already resident, the worker skips the `model` phase and goes
+        straight to `transcription`, keeping `durations.model_load` unset. Before another profile
+        loads, the worker drops every reference to the resident model and asks its adapter to
+        release what it holds, so two models never coexist. A failed load leaves no model resident.
 
         Raises:
             UnknownProfileError: If the deployment no longer configures the job's profile or its engine.
             Exception: Whatever the adapter raises while loading.
         """
         self._require_not_abandoned()
-        self._enter(store, run, Phase.MODEL, ActivityName.LOADING)
-        self._require_not_abandoned()  # again: the phase write can wait on SQLite through a shutdown
         resident = self._resident
-        if resident is None or resident[0] != run.job.profile:
+        loaded = resident is None or resident[0] != run.job.profile
+        if loaded:
+            self._enter(store, run, Phase.MODEL, ActivityName.LOADING)
+            self._require_not_abandoned()  # again: the phase write can wait on SQLite through a shutdown
             profile = self._profiles.get(run.job.profile)
             if profile is None:
                 raise UnknownProfileError(f'The deployment does not configure the profile {run.job.profile!r}')
@@ -436,9 +455,11 @@ class Worker:
             logger.info('Loading the model of profile %s', profile.name)
             resident = (profile.name, profile.engine, adapter.load(profile))
             self._resident, self._resident_name = resident, profile.name
-        self._require_not_abandoned()
+            self._require_not_abandoned()
+        assert resident is not None
         self._enter(store, run, Phase.TRANSCRIPTION, ActivityName.TRANSCRIBING)
-        return resident[2]
+        self._require_not_abandoned()
+        return resident[2], loaded
 
     def _release_resident(self) -> None:
         """Drop the resident model and let its adapter release what the engine library still holds."""

@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from media_transcriber.audio import SAMPLE_RATE, decode_waveform
+from media_transcriber.audio import SAMPLE_RATE, DecoderGroup, decode_waveform
 from media_transcriber.engine import TranscriptionModel
 from media_transcriber.rejection import reject_bad_segments
 from media_transcriber.srt import segments_to_srt
@@ -54,6 +54,7 @@ def run_pipeline(
     language: str,
     checkpoint: Callable[[], None] = _no_checkpoint,
     clock: Callable[[], float] = time.perf_counter,
+    decoders: DecoderGroup | None = None,
 ) -> PipelineResult:
     """Decode a media file, load the model, transcribe, apply the rejection policy and serialize.
 
@@ -68,6 +69,7 @@ def run_pipeline(
         language: The engine's language code for the source language.
         checkpoint: Called between chunks of decoded audio, as `decode_waveform` describes.
         clock: A monotonic clock in seconds, for the stage timings.
+        decoders: Optional decoder group that tracks running ffmpeg children for a service runtime.
 
     Returns:
         The SRT text, the counts and the timings.
@@ -79,7 +81,7 @@ def run_pipeline(
         Exception: Whatever `checkpoint`, `load_model` or the model raises, unchanged.
     """
     started = clock()
-    waveform = decode_waveform(media, checkpoint)
+    waveform = decode_waveform(media, checkpoint, decoders)
     decoded = clock()
     model = load_model()
     loaded = clock()

@@ -10,9 +10,8 @@ This file holds the recommended order, the constraints that several tasks share,
 
 The tasks below combine the remaining initial backlog from [T1](closed/T1.md) with the findings and proposals of the [2026-12-10 project review](../project-reviews.md#2026-12-10--whole-repository-review-f6691ae).
 
-1. [T21](open/T21.md) (completing group `t19-t21` with [T19](closed/T19.md) and [T20](closed/T20.md)): isolate `DecoderGroup`, warm-job durations and `/health` database checks.
-2. [T9](open/T9.md): the benchmark and comparison subcommands.
-3. [T11](open/T11.md): the Mac deployment with launchd.
+1. [T9](open/T9.md): the benchmark and comparison subcommands.
+2. [T11](open/T11.md): the Mac deployment with launchd.
 
 These tasks are outside the sequence:
 
@@ -29,7 +28,6 @@ A host check needs a Docker daemon, a real accelerator or real host data, and ru
 - [T9](open/T9.md) — Medium. Benchmark command and result sets.
 - [T10](open/T10.md) — Medium, blocked on the CUDA machine. Production CUDA image and Compose service.
 - [T11](open/T11.md) — Medium. Mac deployment with launchd.
-- [T21](open/T21.md) — Medium. Owned DecoderGroup, accurate warm-job durations, and isolated health DB checks.
 
 ## Deferred findings
 

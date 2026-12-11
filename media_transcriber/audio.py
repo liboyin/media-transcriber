@@ -16,7 +16,7 @@ import numpy as np
 from media_transcriber.engine import Waveform
 
 __all__ = [
-    'SAMPLE_RATE', 'DecodingError', 'DecodingStoppedError', 'EmptyAudioError', 'decode_waveform', 'kill_decoders',
+    'SAMPLE_RATE', 'DecoderGroup', 'DecodingError', 'DecodingStoppedError', 'EmptyAudioError', 'decode_waveform',
 ]
 
 SAMPLE_RATE = 16_000
@@ -28,35 +28,56 @@ CHUNK_BYTES = 1 << 20
 STDERR_TAIL_BYTES = 8 << 10
 """How much of ffmpeg's standard error to keep for the error message."""
 
-_running: set[subprocess.Popen[bytes]] = set()
-"""The ffmpeg children that `decode_waveform` calls in this process currently own."""
-_running_lock = threading.Lock()
-_accepting = True
-"""Whether `decode_waveform` may start ffmpeg. `kill_decoders` ends it for the rest of the process."""
-
 
 class DecodingStoppedError(RuntimeError):
-    """The process is shutting down, so no new decoder may start (DESIGN 5.9)."""
+    """The decoder group is closed for shutdown, so no new decoder may start (DESIGN 5.9, M29)."""
 
 
-def kill_decoders() -> int:
-    """Kill every running ffmpeg child, and refuse new ones, for a shutdown that abandons the worker (DESIGN 5.9).
+class DecoderGroup:
+    """Owns the running ffmpeg decoder children of one service runtime (DESIGN 5.9, M29).
 
-    A decoder blocked on a stalled share would otherwise outlive the service and overlap with the
-    next process. Starting ffmpeg and registering it happen under the same lock as this scan, so a
-    decoder that a resumed worker tries to start afterwards never starts. The call that owns each
-    killed child still reaps it and closes its pipes, if it ever resumes. Safe to call from any thread.
-
-    Returns:
-        How many children were killed.
+    Starting ffmpeg and registering it happen under the same lock as `kill`, so a worker resumed
+    after `kill` cannot start a decoder that outlives shutdown. Separate runtimes and standalone
+    `decode_waveform` calls each own their own group and never share a global latch.
     """
-    global _accepting
-    with _running_lock:
-        _accepting = False
-        processes = list(_running)
-    for process in processes:
-        process.kill()
-    return len(processes)
+
+    def __init__(self) -> None:
+        """Start accepting decoders with no running children."""
+        self._lock = threading.Lock()
+        self._running: set[subprocess.Popen[bytes]] = set()
+        self._accepting = True
+
+    def start(self, path: Path) -> subprocess.Popen[bytes]:
+        """Start and register an ffmpeg child for `path`, or raise if `kill` has already run."""
+        with self._lock:
+            if not self._accepting:
+                raise DecodingStoppedError(f'The decoder group is closed; not decoding {path}')
+            process = subprocess.Popen(
+                _ffmpeg_command(path), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            self._running.add(process)
+        return process
+
+    def discard(self, process: subprocess.Popen[bytes]) -> None:
+        """Forget a reaped ffmpeg child."""
+        with self._lock:
+            self._running.discard(process)
+
+    def kill(self) -> int:
+        """Close acceptance and kill every running ffmpeg child in this group (DESIGN 5.9).
+
+        The call that owns each killed child still reaps it and closes its pipes when it resumes.
+        Safe to call from any thread.
+
+        Returns:
+            How many children were killed.
+        """
+        with self._lock:
+            self._accepting = False
+            processes = list(self._running)
+        for process in processes:
+            process.kill()
+        return len(processes)
 
 
 class DecodingError(RuntimeError):
@@ -107,7 +128,9 @@ def _drain(stream: IO[bytes], tail: bytearray) -> None:
         del tail[:-STDERR_TAIL_BYTES]
 
 
-def decode_waveform(path: Path, checkpoint: Callable[[], None] = _no_checkpoint) -> Waveform:
+def decode_waveform(
+    path: Path, checkpoint: Callable[[], None] = _no_checkpoint, decoders: DecoderGroup | None = None,
+) -> Waveform:
     """Decode the audio of a media file into a mono 16 kHz float32 waveform.
 
     The child process is owned by this call: whether decoding succeeds, fails or is interrupted,
@@ -117,6 +140,8 @@ def decode_waveform(path: Path, checkpoint: Callable[[], None] = _no_checkpoint)
         path: The media file. ffmpeg decodes its first audio stream.
         checkpoint: Called after each chunk of decoded PCM. An exception that it raises stops
             ffmpeg and propagates unchanged.
+        decoders: Tracks the running child for a service runtime. When omitted, a fresh group owns
+            this call alone.
 
     Returns:
         The samples, scaled from 16-bit integers to the range [-1, 1).
@@ -126,17 +151,12 @@ def decode_waveform(path: Path, checkpoint: Callable[[], None] = _no_checkpoint)
             audio stream.
         EmptyAudioError: If ffmpeg succeeds but produces no samples.
         OSError: If ffmpeg cannot be started.
-        DecodingStoppedError: If `kill_decoders` has run in this process.
+        DecodingStoppedError: If `decoders.kill()` has already run.
     """
+    group = decoders if decoders is not None else DecoderGroup()
     pcm = bytearray()
     stderr_tail = bytearray()
-    with _running_lock:
-        if not _accepting:
-            raise DecodingStoppedError(f'The process is shutting down; not decoding {path}')
-        process = subprocess.Popen(
-            _ffmpeg_command(path), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        _running.add(process)
+    process = group.start(path)
     stdout, stderr = process.stdout, process.stderr
     assert stdout is not None and stderr is not None  # both are pipes, as requested above
     drainer = threading.Thread(target=_drain, args=(stderr, stderr_tail), name='ffmpeg-stderr')
@@ -158,12 +178,13 @@ def decode_waveform(path: Path, checkpoint: Callable[[], None] = _no_checkpoint)
             drainer.join()
         stdout.close()
         stderr.close()
-        with _running_lock:
-            _running.discard(process)
+        group.discard(process)
     if returncode != 0:
         raise DecodingError(path, returncode, stderr_tail.decode(errors='replace'))
     # A whole number of 16-bit samples is expected; a stray odd byte cannot form a sample.
     samples = np.frombuffer(pcm, dtype=np.int16, count=len(pcm) // 2)
     if samples.size == 0:
         raise EmptyAudioError(f'No audio samples were decoded from {path}')
-    return samples.astype(np.float32) / np.float32(32768)
+    waveform = samples.astype(np.float32)
+    waveform /= np.float32(32768)
+    return waveform

@@ -11,13 +11,14 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
-from conftest import ProcessExits
+from conftest import ProcessExits, ThreadOwner
 from fake_engine import FakeAdapter, FakeModel
 from fastapi.testclient import TestClient
 from helpers import wait_until as poll_until
@@ -25,6 +26,7 @@ from helpers import write_constant_wav
 
 import media_transcriber.api as testee
 from media_transcriber import faster_whisper_adapter, mlx_whisper_adapter
+from media_transcriber.audio import DecodingStoppedError, decode_waveform
 from media_transcriber.config import ProfileSet, Settings
 from media_transcriber.engine import Profile, Segment
 from media_transcriber.staging import MARKER_NAME
@@ -332,12 +334,70 @@ def test_health_reports_a_database_with_another_schema_version(api: Api) -> None
     assert body['database'] == {'ok': False, 'error': 'schema version 9, expected 1'}
 
 
-def test_health_reports_a_database_check_that_does_not_finish(api: Api) -> None:
-    """A database check that outlasts its bound is unhealthy instead of stalling the response."""
-    with patch.object(testee, '_DATABASE_CHECK_SECONDS', 0.0):
-        status, body = api.health()
-    assert status == 503
-    assert body['database'] == {'ok': False, 'error': 'TimeoutError'}
+def test_health_write_lock_timeout_leaves_read_endpoints_responsive_and_avoids_stacking(
+    harness: Harness, owned_threads: ThreadOwner,
+) -> None:
+    """A blocked `/health` DB probe neither stalls read endpoints nor stacks concurrent probes (M31)."""
+    entered, release = threading.Event(), threading.Event()
+    checks = 0
+    real_check = Store.check
+
+    def slow_check(store: Store) -> None:
+        nonlocal checks
+        checks += 1
+        entered.set()
+        release.wait(WAIT_SECONDS)
+        real_check(store)
+
+    first_status: list[int] = []
+    with patch.object(testee, '_DATABASE_CHECK_SECONDS', 0.05):
+        for running in run_api(harness):
+            running.wait_for_first_check()
+            job = running.finished(running.submit(harness.media())['id'])
+            assert job['state'] == 'done'
+
+            try:
+                with patch.object(Store, 'check', slow_check):
+                    first_thread = owned_threads.start(
+                        lambda current=running: first_status.append(current.health()[0]),
+                    )
+                    assert entered.wait(WAIT_SECONDS)
+                    # While health-db is blocked inside Store.check, read endpoints on api-db still answer at once,
+                    # and a second /health shares the single in-flight probe instead of queueing another check.
+                    assert running.client.get('/jobs').status_code == 200
+                    assert running.client.get(f'/jobs/{job["id"]}').status_code == 200
+                    assert running.client.get('/failures').status_code == 200
+                    second_status, second_body = running.health()
+                    first_thread.join(WAIT_SECONDS)
+                    assert first_status == [503]
+                    assert second_status == 503
+                    assert second_body['database']['ok'] is False
+                    assert checks == 1
+            finally:
+                release.set()
+
+            probe = running.runtime()._health_probe
+            running.wait_until(probe.done, 'the in-flight health probe to finish')
+            status, body = running.health()
+            assert status == 200, body
+            assert body['database'] == {'ok': True, 'error': None}
+
+
+def test_health_uses_a_short_sqlite_busy_timeout_under_real_write_lock(harness: Harness) -> None:
+    """When a writer holds `BEGIN IMMEDIATE`, `/health` returns 503 quickly while `GET /jobs` returns 200 (M31)."""
+    with patch.object(testee, '_DATABASE_CHECK_SECONDS', 0.05):
+        for running in run_api(harness):
+            running.wait_for_first_check()
+            with closing(sqlite3.connect(harness.settings.database, autocommit=True)) as writer:
+                writer.execute('BEGIN IMMEDIATE')
+                try:
+                    status, body = running.health()
+                    assert status == 503
+                    assert body['database']['ok'] is False
+                    assert running.client.get('/jobs').status_code == 200
+                finally:
+                    writer.execute('ROLLBACK')
+            assert running.health()[0] == 200
 
 
 def test_a_failed_worker_is_unhealthy_and_ends_the_process(harness: Harness) -> None:
@@ -456,6 +516,7 @@ def test_the_fatal_exit_happens_even_when_the_pause_fails(harness: Harness) -> N
         runtime._fatal(sqlite3.OperationalError('broken'))
     assert exits == [1]
     runtime._executor.shutdown()
+    runtime._health_executor.shutdown()
 
 
 def test_the_default_exit_ends_the_process_at_once(process_exits: ProcessExits) -> None:
@@ -465,21 +526,25 @@ def test_the_default_exit_ends_the_process_at_once(process_exits: ProcessExits) 
     assert process_exits.take() == [1]
 
 
-def test_shutdown_abandons_a_job_that_outlasts_the_grace(harness: Harness, caplog: pytest.LogCaptureFixture) -> None:
-    """After the grace, shutdown kills decoders and abandons the job, which records nothing more (DESIGN 5.9)."""
+def test_shutdown_abandons_a_job_that_outlasts_the_grace_without_poisoning_another_app(
+    tmp_path: Path, harness: Harness, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Abandoning one runtime closes its `DecoderGroup`, while another runtime in the same process still works (M29)."""
     harness.settings = replace(harness.settings, shutdown_grace=0.05)
     entered, release = threading.Event(), threading.Event()
     harness.adapter.model.on_transcribe.append(lambda: (entered.set(), release.wait(WAIT_SECONDS)))
     app = testee.create_app(harness.settings, harness.components)
-    kills: list[int] = []
+    media_file = harness.root / harness.media()
     try:
-        with patch.object(testee, 'kill_decoders', lambda: kills.append(1) or 0), TestClient(app) as client:
-            thread = app.state.runtime.worker_thread
-            response = client.post('/jobs', json={'path': harness.media(), 'language': 'en'})
+        with TestClient(app) as client:
+            abandoned_runtime = app.state.runtime
+            thread = abandoned_runtime.worker_thread
+            response = client.post('/jobs', json={'path': media_file.name, 'language': 'en'})
             assert response.status_code == 202
             assert entered.wait(WAIT_SECONDS)
         assert 'did not stop within the shutdown grace' in caplog.text
-        assert kills == [1]
+        with pytest.raises(DecodingStoppedError):
+            decode_waveform(media_file, decoders=abandoned_runtime.decoders)
         assert thread.is_alive()
     finally:
         release.set()
@@ -490,3 +555,35 @@ def test_shutdown_abandons_a_job_that_outlasts_the_grace(harness: Harness, caplo
     with Store(harness.settings.database, lambda: 0.0) as store:
         job = store.get_job(str(response.json()['id']))
     assert job is not None and (job['state'], job['failure']) == ('running', None)
+
+    second_dir = tmp_path / 'second'
+    second_dir.mkdir()
+    second = Harness(second_dir)
+    for running in run_api(second):
+        running.wait_for_first_check()
+        done = running.finished(running.submit(second.media())['id'])
+        assert (done['state'], done['outcome']) == ('done', 'transcribed')
+
+
+def test_stop_bounds_waiting_on_a_wedged_database_executor(
+    harness: Harness, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Shutdown abandons a wedged database executor after the check timeout instead of hanging (M31)."""
+    runtime = testee._Runtime(harness.settings, harness.components(harness.settings))
+    runtime.start()
+    entered, release = threading.Event(), threading.Event()
+    wedged = runtime._health_executor.submit(lambda: (entered.set(), release.wait(WAIT_SECONDS)))
+    assert entered.wait(WAIT_SECONDS)
+    try:
+        with (
+            patch.object(testee, '_DATABASE_CHECK_SECONDS', 0.02),
+            caplog.at_level(logging.WARNING, logger=testee.__name__),
+        ):
+            runtime.stop()
+        assert 'Timed out closing a database connection during shutdown' in caplog.text
+    finally:
+        release.set()
+        wedged.result(timeout=WAIT_SECONDS)
+        runtime._health_executor.shutdown(wait=True)
+    runtime.worker_thread.join(WAIT_SECONDS)
+    assert not runtime.worker_thread.is_alive()

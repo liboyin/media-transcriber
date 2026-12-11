@@ -10,7 +10,7 @@ from fake_engine import FakeModel
 from helpers import write_constant_wav
 
 import media_transcriber.pipeline as testee
-from media_transcriber.audio import EmptyAudioError
+from media_transcriber.audio import DecoderGroup, EmptyAudioError
 from media_transcriber.engine import Segment
 from media_transcriber.rejection import REJECTED_SUBSTRINGS, RejectedTranscriptionError
 from media_transcriber.srt import segments_to_srt
@@ -29,7 +29,7 @@ class FakeDecoding:
     """The fixed waveform that stands in for decoding, and the calls it received."""
 
     waveform: np.ndarray
-    calls: list[tuple[Path, Callable[[], None]]]
+    calls: list[tuple[Path, Callable[[], None], DecoderGroup | None]]
 
 
 @pytest.fixture
@@ -37,8 +37,10 @@ def decoding(monkeypatch: pytest.MonkeyPatch) -> FakeDecoding:
     """Replace decoding with a fixed half-second waveform, and record each call."""
     fake = FakeDecoding(np.full(8000, 0.25, dtype=np.float32), [])
 
-    def fake_decode(media: Path, checkpoint: Callable[[], None]) -> np.ndarray:
-        fake.calls.append((media, checkpoint))
+    def fake_decode(
+        media: Path, checkpoint: Callable[[], None], decoders: DecoderGroup | None = None,
+    ) -> np.ndarray:
+        fake.calls.append((media, checkpoint, decoders))
         return fake.waveform
 
     monkeypatch.setattr(testee, 'decode_waveform', fake_decode)
@@ -48,12 +50,13 @@ def decoding(monkeypatch: pytest.MonkeyPatch) -> FakeDecoding:
 def test_run_pipeline_returns_srt_text_counts_and_stage_timings(decoding: FakeDecoding) -> None:
     """The result carries the serialized text, the raw segment count, the audio length and each stage's time."""
     model = FakeModel(SEGMENTS)
+    group = DecoderGroup()
 
     def checkpoint() -> None:
         pass
 
     result = testee.run_pipeline(
-        Path('media.mp4'), lambda: model, 'en', checkpoint, stepping_clock(10.0, 11.0, 15.0, 17.0, 20.0),
+        Path('media.mp4'), lambda: model, 'en', checkpoint, stepping_clock(10.0, 11.0, 15.0, 17.0, 20.0), group,
     )
 
     assert result == testee.PipelineResult(
@@ -65,7 +68,7 @@ def test_run_pipeline_returns_srt_text_counts_and_stage_timings(decoding: FakeDe
         transcription_seconds=2.0,
         serialization_seconds=3.0,
     )
-    assert decoding.calls == [(Path('media.mp4'), checkpoint)]
+    assert decoding.calls == [(Path('media.mp4'), checkpoint, group)]
     [(passed_waveform, language)] = model.calls
     assert passed_waveform is decoding.waveform
     assert language == 'en'

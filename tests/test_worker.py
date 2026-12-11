@@ -16,8 +16,9 @@ from fake_engine import FakeAdapter, FakeModel
 from helpers import wait_until, write_constant_wav
 
 import media_transcriber.worker as testee
-from media_transcriber.audio import DecodingError, EmptyAudioError
+from media_transcriber.audio import DecoderGroup, DecodingError, EmptyAudioError
 from media_transcriber.engine import Profile, Segment
+from media_transcriber.pipeline import PipelineResult
 from media_transcriber.rejection import REJECTED_SUBSTRINGS, RejectedTranscriptionError
 from media_transcriber.staging import MARKER_NAME, MediaNotFoundError, PathOutsideRootError, StagingUnavailableError
 from media_transcriber.store import Category, Phase, QueuedJob, Store, initialize
@@ -235,14 +236,67 @@ def test_a_competing_srt_that_appears_during_the_job_is_kept(service: Service) -
 
 
 def test_the_model_stays_resident_across_jobs_of_one_profile(service: Service) -> None:
-    """Two jobs of one profile load its model once (DESIGN 5.3)."""
-    service.submit(service.media('one.wav'))
-    service.submit(service.media('two.wav'))
-    service.worker.step(service.store)
-    service.worker.step(service.store)
+    """Two jobs of one profile load its model once, and warm jobs skip `Phase.MODEL` (DESIGN 5.3, M30)."""
+    phases_by_job: dict[str, list[Phase]] = {}
+
+    class RecordingPhaseStore(Store):
+        def set_phase(self, job_id: str, phase: Phase) -> None:
+            phases_by_job.setdefault(job_id, []).append(phase)
+            super().set_phase(job_id, phase)
+
+    first_id = service.submit(service.media('one.wav'))
+    second_id = service.submit(service.media('two.wav'))
+    with closing(RecordingPhaseStore(service.db_path, lambda: 1_000_000.0)) as store:
+        service.worker.step(store)
+        service.worker.step(store)
+
     assert service.adapter.loads == ['p']
     assert service.worker.resident_profile == 'p'
     assert len(service.model.calls) == 2
+    assert phases_by_job[first_id] == [Phase.DECODING, Phase.MODEL, Phase.TRANSCRIPTION, Phase.PUBLICATION]
+    assert phases_by_job[second_id] == [Phase.DECODING, Phase.TRANSCRIPTION, Phase.PUBLICATION]
+    first_durations = service.job(first_id)['durations']
+    second_durations = service.job(second_id)['durations']
+    assert isinstance(first_durations, dict) and isinstance(second_durations, dict)
+    assert isinstance(first_durations['model_load'], float) and first_durations['model_load'] > 0
+    assert second_durations['model_load'] is None
+    assert all(isinstance(second_durations[name], float) and second_durations[name] > 0
+               for name in ('decoding', 'transcription', 'publication'))
+
+
+def test_completed_job_durations_come_from_pipeline_result(service: Service) -> None:
+    """Completed job stage timings use `PipelineResult` values and omit `model_load` when warm (M30)."""
+    groups: list[DecoderGroup | None] = []
+    group = DecoderGroup()
+    worker = service.make_worker(decoders=group)
+
+    def scripted_pipeline(
+        media: Path, load: Callable[[], object], language: str, checkpoint: Callable[[], None],
+        clock: Callable[[], float], decoders: DecoderGroup | None = None,
+    ) -> PipelineResult:
+        groups.append(decoders)
+        load()
+        return PipelineResult(
+            srt_text=SRT_TEXT, segment_count=1, audio_seconds=0.1, decoding_seconds=1.25,
+            load_seconds=3.5, transcription_seconds=4.0, serialization_seconds=0.75,
+        )
+
+    cold_id = service.submit(service.media('cold.wav'))
+    warm_id = service.submit(service.media('warm.wav'))
+    with patch.object(testee, 'run_pipeline', scripted_pipeline):
+        worker.step(service.store)
+        worker.step(service.store)
+
+    assert groups == [group, group]
+    cold_durations = service.job(cold_id)['durations']
+    warm_durations = service.job(warm_id)['durations']
+    assert isinstance(cold_durations, dict) and isinstance(warm_durations, dict)
+    assert (cold_durations['decoding'], cold_durations['model_load'], cold_durations['transcription']) == (
+        1.25, 3.5, 4.75,
+    )
+    assert (warm_durations['decoding'], warm_durations['model_load'], warm_durations['transcription']) == (
+        1.25, None, 4.75,
+    )
 
 
 def test_another_profile_replaces_the_resident_model_after_dropping_it(service: Service) -> None:
@@ -512,7 +566,7 @@ def test_decoding_reports_progress_without_refreshing_the_marker_check(service: 
     seen: list[tuple[testee.Activity, testee.StagingCheck | None]] = []
 
     def fake_pipeline(media: Path, load: Callable[[], object], language: str, checkpoint: Callable[[], None],
-                      clock: Callable[[], float]) -> object:
+                      clock: Callable[[], float], decoders: object = None) -> object:
         for _ in range(2):
             checkpoint()
             seen.append((worker.activity, worker.staging_check))
