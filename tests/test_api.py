@@ -10,6 +10,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field, replace
@@ -25,6 +26,7 @@ from helpers import wait_until as poll_until
 from helpers import write_constant_wav
 
 import media_transcriber.api as testee
+import media_transcriber.store as store_module
 from media_transcriber import faster_whisper_adapter, mlx_whisper_adapter
 from media_transcriber.audio import DecodingStoppedError, decode_waveform
 from media_transcriber.config import ProfileSet, Settings
@@ -356,8 +358,8 @@ def test_health_write_lock_timeout_leaves_read_endpoints_responsive_and_avoids_s
             job = running.finished(running.submit(harness.media())['id'])
             assert job['state'] == 'done'
 
-            try:
-                with patch.object(Store, 'check', slow_check):
+            with patch.object(Store, 'check', slow_check):
+                try:
                     first_thread = owned_threads.start(
                         lambda current=running: first_status.append(current.health()[0]),
                     )
@@ -372,12 +374,13 @@ def test_health_write_lock_timeout_leaves_read_endpoints_responsive_and_avoids_s
                     assert first_status == [503]
                     assert second_status == 503
                     assert second_body['database']['ok'] is False
-                    assert checks == 1
-            finally:
-                release.set()
+                finally:
+                    release.set()
 
-            probe = running.runtime()._health_probe
-            running.wait_until(probe.done, 'the in-flight health probe to finish')
+                probe = running.runtime()._health_probe
+                running.wait_until(probe.done, 'the in-flight health probe to finish')
+                assert checks == 1
+
             status, body = running.health()
             assert status == 200, body
             assert body['database'] == {'ok': True, 'error': None}
@@ -385,15 +388,21 @@ def test_health_write_lock_timeout_leaves_read_endpoints_responsive_and_avoids_s
 
 def test_health_uses_a_short_sqlite_busy_timeout_under_real_write_lock(harness: Harness) -> None:
     """When a writer holds `BEGIN IMMEDIATE`, `/health` returns 503 quickly while `GET /jobs` returns 200 (M31)."""
-    with patch.object(testee, '_DATABASE_CHECK_SECONDS', 0.05):
+    with (
+        patch.object(testee, '_DATABASE_CHECK_SECONDS', 0.05),
+        patch.object(store_module, '_BUSY_TIMEOUT_SECONDS', 0.6),
+    ):
         for running in run_api(harness):
             running.wait_for_first_check()
             with closing(sqlite3.connect(harness.settings.database, autocommit=True)) as writer:
                 writer.execute('BEGIN IMMEDIATE')
                 try:
+                    started = time.perf_counter()
                     status, body = running.health()
+                    elapsed = time.perf_counter() - started
                     assert status == 503
                     assert body['database']['ok'] is False
+                    assert elapsed < 0.4
                     assert running.client.get('/jobs').status_code == 200
                 finally:
                     writer.execute('ROLLBACK')
