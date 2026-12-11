@@ -19,7 +19,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -126,6 +126,20 @@ def _set_exception[T](future: asyncio.Future[T], error: BaseException) -> None:
         future.set_exception(error)
 
 
+class _DbFuture[T](asyncio.Future[T]):
+    """An `asyncio.Future` that flags cancellation immediately so queued DB work is skipped."""
+
+    def __init__(self, *, loop: asyncio.AbstractEventLoop) -> None:
+        """Bind `loop` and start uncancelled."""
+        super().__init__(loop=loop)
+        self.aborted = threading.Event()
+
+    def cancel(self, msg: Any = None) -> bool:
+        """Mark the operation aborted before cancelling the future."""
+        self.aborted.set()
+        return super().cancel(msg)
+
+
 class _DatabaseThread:
     """One dedicated daemon thread owning a SQLite `Store` (DESIGN 5.9, 5.11, M31).
 
@@ -161,16 +175,25 @@ class _DatabaseThread:
         return self._store
 
     def submit[T](self, operation: Callable[[Store], T], loop: asyncio.AbstractEventLoop) -> asyncio.Future[T]:
-        """Queue `operation` on this thread and return an `asyncio.Future` resolved on `loop`."""
-        future: asyncio.Future[T] = loop.create_future()
+        """Queue `operation` on this thread and return an `asyncio.Future` resolved on `loop`.
+
+        Cancelling the future before the thread dequeues `operation` skips it, so a request that
+        Uvicorn cancels while it waits never writes. An operation already running completes, and its
+        result is dropped. A result that arrives after `loop` has closed is discarded silently.
+        """
+        future = _DbFuture[T](loop=loop)
 
         def run() -> None:
+            if future.aborted.is_set():
+                return
             try:
                 value = operation(self._store_instance())
             except Exception as error:
-                loop.call_soon_threadsafe(_set_exception, future, error)
+                with contextlib.suppress(RuntimeError):  # the loop may already have closed after abandonment
+                    loop.call_soon_threadsafe(_set_exception, future, error)
             else:
-                loop.call_soon_threadsafe(_set_result, future, value)
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(_set_result, future, value)
 
         with self._lock:
             if not self._started:

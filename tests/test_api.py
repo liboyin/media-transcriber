@@ -615,3 +615,70 @@ def test_database_thread_cleans_up_when_opening_its_store_fails(harness: Harness
         db_thread.stop(WAIT_SECONDS)
         loop.close()
     assert not db_thread._thread.is_alive()
+
+
+def test_cancelled_queued_database_operation_never_executes(harness: Harness) -> None:
+    """Cancelling a queued request before `api-db` dequeues it skips its write (DESIGN 5.7, M31)."""
+    runtime = testee._Runtime(harness.settings, harness.components(harness.settings))
+    runtime.start()
+    loop = asyncio.new_event_loop()
+    entered, release = threading.Event(), threading.Event()
+    try:
+        job = loop.run_until_complete(runtime._api_db.submit(
+            lambda store: store.submit(
+                path='absent.wav', language='en', engine_language='en', profile='p', retention_seconds=100.0,
+            ),
+            loop,
+        ))
+        runtime.worker.wake()
+        poll_until(
+            lambda: loop.run_until_complete(runtime._api_db.submit(Store.list_failures, loop)) != [],
+            'the missing-media failure to be recorded',
+        )
+
+        blocker = runtime._api_db.submit(lambda _store: (entered.set(), release.wait(WAIT_SECONDS)), loop)
+        assert entered.wait(WAIT_SECONDS)
+        queued_delete = runtime._api_db.submit(Store.clear_failures, loop)
+        assert queued_delete.cancel()
+        release.set()
+        loop.run_until_complete(blocker)
+        with pytest.raises(asyncio.CancelledError):
+            loop.run_until_complete(queued_delete)
+        remaining = loop.run_until_complete(runtime._api_db.submit(Store.list_failures, loop))
+        assert [failure['job_id'] for failure in remaining] == [job['id']]
+    finally:
+        release.set()
+        runtime.stop()
+        loop.close()
+
+
+@pytest.mark.parametrize('outcome', ['value', 'error'])
+def test_late_database_completion_after_event_loop_closes_raises_no_thread_exception(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, outcome: str,
+) -> None:
+    """An abandoned database operation finishing after its event loop closed does not crash the daemon thread."""
+    unhandled: list[BaseException] = []
+    monkeypatch.setattr(threading, 'excepthook', lambda args: unhandled.append(args.exc_value))
+    store_module.initialize(harness.settings.database)
+    db_thread = testee._DatabaseThread('late-db', lambda: Store(harness.settings.database, lambda: 0.0))
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_operation(store: Store) -> int:
+        store.check()
+        entered.set()
+        release.wait(WAIT_SECONDS)
+        if outcome == 'error':
+            raise sqlite3.OperationalError('late failure')
+        return 1
+
+    loop = asyncio.new_event_loop()
+    try:
+        db_thread.submit(slow_operation, loop)
+        assert entered.wait(WAIT_SECONDS)
+        db_thread.stop(0.01)
+    finally:
+        loop.close()
+        release.set()
+        db_thread._thread.join(WAIT_SECONDS)
+    assert not db_thread._thread.is_alive()
+    assert unhandled == []

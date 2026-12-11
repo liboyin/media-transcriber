@@ -7,16 +7,21 @@ are how a test steers it from another process:
 
 - While `hold-transcription` exists, a transcription waits (`transcription-entered` announces it).
 - While `fail-store` exists, every store transaction on the worker thread fails, which ends the worker.
+- While `hold-health` exists, `/health`'s database check waits (`health-entered` announces it).
+- While `hold-api-read` exists, `GET /jobs` waits on the API database thread (`api-read-entered` announces it),
+  and `api-db-queued` announces another operation queued behind it.
 
 Each transcription appends a line to `transcriptions`. The fatal pause is shortened, so a failed worker ends the
 process quickly.
 """
 
+import asyncio
 import dataclasses
 import sqlite3
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import network_guard
@@ -75,6 +80,7 @@ def main() -> None:
     adapter = FakeAdapter(name=faster_whisper_adapter.ENGINE, model=controlled_model(control))
     components = Components(adapters={adapter.name: adapter}, clock=controlled_clock(control))
     real_check = Store.check
+    real_list_jobs = Store.list_jobs
 
     def controlled_check(store: Store) -> None:
         if (control / 'hold-health').exists():
@@ -83,7 +89,28 @@ def main() -> None:
                 time.sleep(POLL_SECONDS)
         real_check(store)
 
+    def controlled_list_jobs(store: Store) -> list[dict[str, object]]:
+        if (control / 'hold-api-read').exists():
+            (control / 'api-read-entered').touch()
+            while (control / 'hold-api-read').exists():
+                time.sleep(POLL_SECONDS)
+        return real_list_jobs(store)
+
+    real_submit = api_module._DatabaseThread.submit
+
+    def observed_submit[T](
+        db_thread: api_module._DatabaseThread, operation: Callable[[Store], T], loop: asyncio.AbstractEventLoop,
+    ) -> asyncio.Future[T]:
+        # Checked before queueing, so the held read's own submission never signals itself.
+        queued_behind_read = (control / 'api-read-entered').exists() and (control / 'hold-api-read').exists()
+        future = real_submit(db_thread, operation, loop)
+        if queued_behind_read:
+            (control / 'api-db-queued').touch()
+        return future
+
     Store.check = controlled_check  # type: ignore[method-assign]
+    Store.list_jobs = controlled_list_jobs  # type: ignore[method-assign]
+    api_module._DatabaseThread.submit = observed_submit  # type: ignore[method-assign]
     api_module._DATABASE_CHECK_SECONDS = DATABASE_CHECK_SECONDS
     real_create_app = entrypoint.create_app
     entrypoint.create_app = lambda settings: real_create_app(

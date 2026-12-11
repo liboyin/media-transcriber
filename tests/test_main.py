@@ -330,6 +330,38 @@ def test_service_exits_promptly_on_signal_when_health_database_check_is_wedged(
     assert exit_status in (0, -sig)
 
 
+def test_shutdown_cancelled_delete_does_not_clear_failures(
+    lifecycle: Lifecycle, owned_threads: Any,
+) -> None:
+    """A `DELETE /failures` cancelled at Uvicorn's request-shutdown deadline never executes on `api-db`."""
+    service = lifecycle.start()
+    failed_id = service.submit('absent.wav')
+    assert service.wait_ended(failed_id)['state'] == 'failed'
+
+    lifecycle.flag('hold-api-read').touch()
+    owned_threads.start(lambda: _ignore_http_errors(lambda: service.request('GET', '/jobs')))
+    wait_until(lifecycle.flag('api-read-entered').exists, 'the blocking GET /jobs read to enter api-db')
+    delete_thread = owned_threads.start(lambda: _ignore_http_errors(lambda: service.request('DELETE', '/failures')))
+    wait_until(lifecycle.flag('api-db-queued').exists, 'DELETE /failures to queue behind the blocked read')
+    service.terminate()
+    wait_until(lambda: not delete_thread.is_alive(), 'uvicorn to close or cancel the queued DELETE request')
+    lifecycle.flag('hold-api-read').unlink()
+    assert_stopped_gracefully(service, service.wait_exit())
+
+    restarted = lifecycle.start()
+    status, body = restarted.request('GET', '/failures')
+    assert status == 200
+    assert [failure['job_id'] for failure in body['failures']] == [failed_id]
+
+
+def _ignore_http_errors(call: Callable[[], object]) -> None:
+    """Run an HTTP client call whose request shutdown may cut short or answer with a non-JSON error."""
+    try:
+        call()
+    except (OSError, http.client.HTTPException, ValueError):
+        return
+
+
 def test_sigterm_lets_the_current_job_finish_within_the_grace(lifecycle: Lifecycle) -> None:
     """A job that ends within the grace is published and recorded before the process exits (DESIGN 5.9)."""
     lifecycle.flag('hold-transcription').touch()
