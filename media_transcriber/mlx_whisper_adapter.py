@@ -10,6 +10,7 @@ The adapter therefore loads through `ModelHolder` and passes `transcribe` the sa
 precision, so that `transcribe` finds the loaded model instead of loading or downloading one.
 """
 
+import importlib.metadata
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -82,6 +83,13 @@ class MlxWhisperAdapter:
     def __init__(self, weights_dir: Path) -> None:
         """Create an adapter that loads weights from a directory laid out as a Hugging Face cache (M22)."""
         self.weights_dir = weights_dir
+
+    def library_version(self) -> str | None:
+        """Return the installed `mlx-whisper` distribution version, or None when it is not installed."""
+        try:
+            return importlib.metadata.version('mlx-whisper')
+        except importlib.metadata.PackageNotFoundError:
+            return None
 
     def supported_languages(self) -> frozenset[str]:
         """Return the Whisper language codes."""

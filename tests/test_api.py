@@ -384,10 +384,11 @@ def test_an_engine_without_adapter_is_reported_unavailable(harness: Harness) -> 
         assert running.health()[1]['engines'] == [{'name': 'gone', 'version': None, 'accelerator_available': False}]
 
 
-def test_engine_versions_come_from_the_installed_distribution() -> None:
-    """An installed engine reports its version; an absent one reports null."""
-    assert testee._engine_version('faster-whisper') is not None
-    assert testee._engine_version('not-an-installed-engine') is None
+def test_health_reports_each_adapter_library_version(harness: Harness) -> None:
+    """Each engine entry in `/health` gets its version from the adapter's `library_version` (DESIGN M28)."""
+    harness.adapter.version = '1.2.3'
+    for running in run_api(harness):
+        assert running.health()[1]['engines'] == [{'name': 'fake', 'version': '1.2.3', 'accelerator_available': True}]
 
 
 # Isolation from the share (DESIGN 5.1)

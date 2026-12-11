@@ -81,6 +81,10 @@ class EngineAdapter(Protocol):
     name: str
     """The name that profiles use in `Profile.engine`."""
 
+    def library_version(self) -> str | None:
+        """Return the installed version of the engine's library, or None when it is not installed (DESIGN M28)."""
+        ...
+
     def supported_languages(self) -> frozenset[str]:
         """Return the engine's language codes, which `GET /profiles` reports (DESIGN 5.3)."""
         ...

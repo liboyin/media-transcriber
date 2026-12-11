@@ -6,16 +6,17 @@ exact arguments. The fake yields the library's own `Segment` dataclass, so the a
 real field names.
 """
 
+import importlib.metadata
+import subprocess
+import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, Mock, create_autospec
 
-import faster_whisper.transcribe as library
 import numpy as np
 import pytest
-from faster_whisper import WhisperModel
-from faster_whisper.transcribe import Segment as LibrarySegment
 from hub_cache import add_snapshot
 
 import media_transcriber.faster_whisper_adapter as testee
@@ -30,9 +31,10 @@ def add_baseline_snapshot(weights_dir: Path) -> Path:
     return add_snapshot(weights_dir, testee.BASELINE_PROFILE.model, testee.BASELINE_PROFILE.revision, SNAPSHOT_FILES)
 
 
-def library_segment(start: float, end: float, text: str) -> LibrarySegment:
+def library_segment(start: float, end: float, text: str) -> Any:
     """Build a faster-whisper segment with the given timing and text."""
-    return LibrarySegment(
+    transcribe_mod = pytest.importorskip('faster_whisper.transcribe')
+    return transcribe_mod.Segment(
         id=0, seek=0, start=start, end=end, text=text, tokens=[], avg_logprob=0.0, compression_ratio=1.0,
         no_speech_prob=0.0, words=None, temperature=0.0,
     )
@@ -40,10 +42,28 @@ def library_segment(start: float, end: float, text: str) -> LibrarySegment:
 
 @pytest.fixture
 def whisper_model(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    """Replace the adapter's `WhisperModel` with an autospec fake of the installed class, and return it."""
-    fake = create_autospec(WhisperModel)
-    monkeypatch.setattr(testee, 'WhisperModel', fake)
+    """Replace `faster_whisper.WhisperModel` with an autospec fake of the installed class, and return it."""
+    faster_whisper = pytest.importorskip('faster_whisper')
+    fake = create_autospec(faster_whisper.WhisperModel)
+    monkeypatch.setattr(faster_whisper, 'WhisperModel', fake)
     return fake
+
+
+def test_module_imports_and_answers_without_faster_whisper(tmp_path: Path) -> None:
+    """On a host without faster-whisper or CTranslate2, the module imports and reports no CUDA."""
+    code = (
+        'import sys\n'
+        "sys.modules.update({'faster_whisper': None, 'faster_whisper.transcribe': None, 'ctranslate2': None})\n"
+        'from pathlib import Path\n'
+        'from media_transcriber.faster_whisper_adapter import FasterWhisperAdapter\n'
+        "adapter = FasterWhisperAdapter(Path('unused'))\n"
+        "assert adapter.engine_language('zh-TW') == 'zh'\n"
+        "assert 'en' in adapter.supported_languages()\n"
+        'assert adapter.accelerator_available() is False\n'
+        'adapter.release()\n'
+    )
+
+    subprocess.run([sys.executable, '-c', code], cwd=tmp_path, check=True, timeout=60)
 
 
 def test_baseline_profile_is_full_large_v3_in_float32_without_decoding_settings() -> None:
@@ -119,6 +139,7 @@ def test_load_refuses_a_snapshot_without_a_tokenizer_before_the_library_could_fe
     The library's real Python constructor runs, with native model loading and the remote tokenizer
     lookup replaced by doubles, so a removed check shows up as a recorded remote call.
     """
+    library = pytest.importorskip('faster_whisper.transcribe')
     snapshot = add_snapshot(tmp_path, testee.BASELINE_PROFILE.model, testee.BASELINE_PROFILE.revision,
                             ('config.json', 'model.bin'))
     native = Mock(return_value=Mock(is_multilingual=True))
@@ -136,10 +157,10 @@ def test_load_refuses_a_snapshot_without_a_tokenizer_before_the_library_could_fe
 
 def test_transcribe_passes_the_language_and_maps_segments_lazily(tmp_path: Path, whisper_model: MagicMock) -> None:
     """The library gets the waveform, the code and the task, and each segment converts only when consumed."""
-    produced: list[LibrarySegment] = []
+    produced: list[Any] = []
     scripted = [library_segment(0.0, 1.5, ' hello'), library_segment(1.5, 3.0, 'world ')]
 
-    def library_segments() -> Iterator[LibrarySegment]:
+    def library_segments() -> Iterator[Any]:
         for segment in scripted:
             produced.append(segment)
             yield segment
@@ -164,7 +185,28 @@ def test_accelerator_available_asks_ctranslate2_for_cuda_devices(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, devices: int, available: bool,
 ) -> None:
     """The accelerator is available when CTranslate2 sees at least one CUDA device."""
-    import ctranslate2
-
+    ctranslate2 = pytest.importorskip('ctranslate2')
     monkeypatch.setattr(ctranslate2, 'get_cuda_device_count', lambda: devices)
     assert testee.FasterWhisperAdapter(tmp_path).accelerator_available() is available
+
+
+def test_accelerator_available_is_false_without_ctranslate2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where CTranslate2 is not installed, as on macOS, the accelerator is reported unavailable instead of raising."""
+    monkeypatch.setitem(sys.modules, 'ctranslate2', None)
+    assert testee.FasterWhisperAdapter(tmp_path).accelerator_available() is False
+
+
+def test_library_version_reports_installed_or_absent_distribution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The adapter reports faster-whisper's installed version, or None when it is absent."""
+    adapter = testee.FasterWhisperAdapter(tmp_path)
+    monkeypatch.setattr(importlib.metadata, 'version', lambda name: '1.2.1' if name == 'faster-whisper' else '0.0.0')
+    assert adapter.library_version() == '1.2.1'
+
+    def missing(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, 'version', missing)
+    assert adapter.library_version() is None
+    adapter.release()

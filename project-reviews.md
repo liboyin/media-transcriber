@@ -27,7 +27,7 @@ Each new review adds a dated section with its revision, scope, environment, chec
 
 ### Strategic proposals
 
-1. **Restrict `faster-whisper` to Linux and lazy-import it ([T20](tasks/open/T20.md), DESIGN M28):** add `sys_platform == 'linux'` to `faster-whisper` in `pyproject.toml`, lazy-import it in `faster_whisper_adapter.py`, and move library version lookup onto `EngineAdapter`.
+1. **Restrict `faster-whisper` to Linux and lazy-import it ([T20](tasks/closed/T20.md), DESIGN M28):** add `sys_platform == 'linux'` to `faster-whisper` in `pyproject.toml`, lazy-import it in `faster_whisper_adapter.py`, and move library version lookup onto `EngineAdapter`.
 2. **Replace `audio.py`'s global decoder set with an owned `DecoderGroup` and in-place PCM scaling ([T21](tasks/open/T21.md), DESIGN M29):** give each runtime its own `DecoderGroup` and scale float32 samples in place.
 3. **Accelerate gates with `pytest-xdist` and shared test helpers ([T18](tasks/closed/T18.md)):** add `pytest-xdist` to `dev`, pass `-n auto` in `scripts/run-gates.sh`, and extract shared WAV and polling helpers into `tests/helpers.py`.
 4. **Raise the coverage policy from 80% to the shared 90% default ([T18](tasks/closed/T18.md)):** remove `COVERAGE_THRESHOLD=80` from `scripts/run-gates.sh`, raise `--cov-fail-under` to `90` in `pyproject.toml`, and update `AGENTS.md#gates`.

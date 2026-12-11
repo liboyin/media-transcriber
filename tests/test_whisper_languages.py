@@ -1,14 +1,14 @@
 """Tests for the Whisper language table and the mapping from BCP 47 tags."""
 
 import pytest
-from faster_whisper.tokenizer import _LANGUAGE_CODES
 
 import media_transcriber.whisper_languages as testee
 
 
 def test_whisper_languages_match_the_installed_faster_whisper() -> None:
     """The table lists exactly the codes that the installed faster-whisper accepts."""
-    assert testee.WHISPER_LANGUAGES == frozenset(_LANGUAGE_CODES)
+    tokenizer = pytest.importorskip('faster_whisper.tokenizer')
+    assert testee.WHISPER_LANGUAGES == frozenset(tokenizer._LANGUAGE_CODES)
 
 
 @pytest.mark.parametrize(('tag', 'code'), [

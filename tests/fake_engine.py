@@ -55,6 +55,11 @@ class FakeAdapter:
         self.releases = 0
         self.on_load: list[Callable[[], None]] = []
         self.accelerator = True
+        self.version: str | None = None
+
+    def library_version(self) -> str | None:
+        """Report the scripted library version."""
+        return self.version
 
     def supported_languages(self) -> frozenset[str]:
         """Return Whisper's language codes."""

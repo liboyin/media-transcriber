@@ -9,7 +9,7 @@ Transcribe media on a shared staging area into SRT subtitles, as a LAN-only HTTP
 **Status:**
 
 - The governance framework, the devcontainer and the gates are in place ([T1](tasks/closed/T1.md), [T16](tasks/closed/T16.md), [T17](tasks/closed/T17.md), [T18](tasks/closed/T18.md)).
-- The engine interface, the transcription pipeline ([T3](tasks/closed/T3.md)), the staging layer ([T6](tasks/closed/T6.md)), and the faster-whisper ([T4](tasks/closed/T4.md)) and MLX Whisper ([T5](tasks/closed/T5.md)) adapters exist.
+- The engine interface, the transcription pipeline ([T3](tasks/closed/T3.md)), the staging layer ([T6](tasks/closed/T6.md)), and the platform-scoped faster-whisper ([T4](tasks/closed/T4.md), [T20](tasks/closed/T20.md)) and MLX Whisper ([T5](tasks/closed/T5.md)) adapters exist.
 - The job store and the worker ([T7](tasks/closed/T7.md)), the HTTP API with its entry point ([T8](tasks/closed/T8.md)), and input-validation and CLI hardening ([T19](tasks/closed/T19.md)) exist. The service has not yet run against the real share or a real accelerator, and no deployment exists yet. [tasks/TODO.md](tasks/TODO.md) gives the order of the work.
 - The CUDA machine is not available yet (DESIGN decision M15).
 
@@ -107,7 +107,7 @@ TRANSCRIBER_WEIGHTS_DIR=/path/to/weights python3 -m media_transcriber
 
 [.agents/README.md](.agents/README.md#updating-dependencies) owns the shared `scripts/update-dependencies.sh` workflow for `pyproject.toml` and `uv.lock`.
 
-- `mlx-whisper` is a runtime dependency only on macOS (`sys_platform == 'darwin'`), so Linux installs neither MLX nor torch ([T5](tasks/closed/T5.md#dependency-measurement)).
+- `faster-whisper` is a runtime dependency only on Linux (`sys_platform == 'linux'`, [T20](tasks/closed/T20.md)), and `mlx-whisper` is a runtime dependency only on macOS (`sys_platform == 'darwin'`, [T5](tasks/closed/T5.md#dependency-measurement)). Each platform installs only its own engine stack while keeping `huggingface-hub` for offline cache resolution.
 - The update script resolves directly against PyPI unless you configure another index in `uv`, and then syncs the container's `/opt/venv` with `uv sync --locked`.
 - After an update, review `git diff uv.lock`, run the gates under [Testing](#testing), commit `pyproject.toml` and `uv.lock` together, and rebuild the image to deploy the new lock.
 

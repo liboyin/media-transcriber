@@ -108,14 +108,6 @@ class _JobRequest(BaseModel):
         return language
 
 
-def _engine_version(engine: str) -> str | None:
-    """Return the installed version of an engine's library, whose distribution has the engine's name."""
-    try:
-        return importlib.metadata.version(engine)
-    except importlib.metadata.PackageNotFoundError:
-        return None
-
-
 class _Runtime:
     """Everything the service starts: the worker thread and the API's database thread."""
 
@@ -384,7 +376,13 @@ def create_app(
             'profiles': list(rt.settings.profiles.profiles),
             'default_profile': rt.settings.profiles.default,
             'engines': [
-                {'name': engine, 'version': _engine_version(engine), 'accelerator_available': available}
+                {
+                    'name': engine,
+                    'version': (
+                        None if (adapter := rt.components.adapters.get(engine)) is None else adapter.library_version()
+                    ),
+                    'accelerator_available': available,
+                }
                 for engine, available in rt.accelerators.items()
             ],
         }
