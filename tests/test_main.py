@@ -109,11 +109,25 @@ def test_cli_serve_subcommand_starts_the_server(tmp_path: Path) -> None:
 def test_cli_exits_with_status_2_and_no_traceback_on_settings_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A missing setting stops the CLI with status 2 and a clean message on stderr (M32)."""
+    """A missing setting or unreadable profiles file stops the CLI with status 2 and a clean message (M32)."""
     with pytest.raises(SystemExit) as exited:
         testee.cli([], {})
     assert exited.value.code == 2
     assert 'TRANSCRIBER_STAGING_DIR must be set' in capsys.readouterr().err
+
+    bad_profiles = tmp_path / 'profiles.toml'
+    bad_profiles.write_bytes('default = "a"\n'.encode('utf-16'))
+    with pytest.raises(SystemExit) as utf16_exited:
+        testee.cli([], {
+            'TRANSCRIBER_STAGING_DIR': str(tmp_path / 'staging'),
+            'TRANSCRIBER_DATABASE': str(tmp_path / 'db.sqlite3'),
+            'TRANSCRIBER_WEIGHTS_DIR': str(tmp_path / 'weights'),
+            'TRANSCRIBER_PROFILES_FILE': str(bad_profiles),
+        })
+    assert utf16_exited.value.code == 2
+    utf16_err = capsys.readouterr().err
+    assert 'cannot be read' in utf16_err
+    assert 'Traceback' not in utf16_err
 
     done = subprocess.run(
         [sys.executable, '-m', 'media_transcriber'],
@@ -124,24 +138,6 @@ def test_cli_exits_with_status_2_and_no_traceback_on_settings_error(
     assert done.returncode == 2
     assert 'TRANSCRIBER_STAGING_DIR must be set' in done.stderr
     assert 'Traceback' not in done.stderr
-
-    bad_profiles = tmp_path / 'profiles.toml'
-    bad_profiles.write_bytes('default = "a"\n'.encode('utf-16'))
-    utf16_done = subprocess.run(
-        [sys.executable, '-m', 'media_transcriber'],
-        cwd=tmp_path,
-        env={
-            'PATH': os.environ['PATH'], 'PYTHONPATH': str(PACKAGE_DIR.parent),
-            'TRANSCRIBER_STAGING_DIR': str(tmp_path / 'staging'),
-            'TRANSCRIBER_DATABASE': str(tmp_path / 'db.sqlite3'),
-            'TRANSCRIBER_WEIGHTS_DIR': str(tmp_path / 'weights'),
-            'TRANSCRIBER_PROFILES_FILE': str(bad_profiles),
-        },
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=WAIT_SECONDS,
-    )
-    assert utf16_done.returncode == 2
-    assert 'cannot be read' in utf16_done.stderr
-    assert 'Traceback' not in utf16_done.stderr
 
 
 def wait_until(condition: Callable[[], bool], description: str) -> None:

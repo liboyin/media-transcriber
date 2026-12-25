@@ -366,22 +366,25 @@ class Worker:
         run = _JobRun(job, self._monotonic())
         self._set_activity(ActivityName.STAGING, job.id)
         logger.info('Job %s started: %s with profile %s', job.id, job.path, job.profile)
+        result: JobResult | None = None
         try:
             result = self._run_job(store, run)
         except _StoreFault:
             raise
         except Exception as error:
-            failure = failure_for(run.phase, error)
-            # ffmpeg can fail on a vanished share before the first chunk reaches a marker check.
-            if failure.category is Category.DECODING and not self._check_marker():
-                failure = replace(failure, category=Category.FILESYSTEM,
-                                  message=f'{failure.message} (the staging marker was missing afterwards)')
-            logger.warning('Job %s failed in phase %s (%s): %s', job.id, failure.phase, failure.category,
-                           failure.message)
-            result = JobResult(None, failure, durations=run.durations(self._monotonic()))
+            if not self._abandoned.is_set():
+                failure = failure_for(run.phase, error)
+                # ffmpeg can fail on a vanished share before the first chunk reaches a marker check.
+                if failure.category is Category.DECODING and not self._check_marker():
+                    failure = replace(failure, category=Category.FILESYSTEM,
+                                      message=f'{failure.message} (the staging marker was missing afterwards)')
+                logger.warning('Job %s failed in phase %s (%s): %s', job.id, failure.phase, failure.category,
+                               failure.message)
+                result = JobResult(None, failure, durations=run.durations(self._monotonic()))
         if self._abandoned.is_set():
             logger.warning('Job %s was abandoned at shutdown; restart recovery will repeat it', job.id)
             return
+        assert result is not None
         store.finish_job(job.id, result)
         logger.info('Job %s ended: %s', job.id, result.outcome or 'failed')
         self._set_activity(ActivityName.IDLE, None)

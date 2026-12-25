@@ -366,55 +366,33 @@ class Store:
                 ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                 (job_id, path, language, engine_language, profile, JobState.QUEUED, now, now),
             )
-            return self._job_record(connection, job_id)
+            row = connection.execute('SELECT * FROM jobs WHERE id = ?', (job_id,)).fetchone()
+            return _job_record(row, None)
 
     # Reads
 
     def get_job(self, job_id: str) -> Record | None:
         """Return a job with its uncleared failure, or None when it is unknown or deleted."""
         with self._read() as connection:
-            row = connection.execute('SELECT id FROM jobs WHERE id = ?', (job_id,)).fetchone()
-            return None if row is None else self._job_record(connection, job_id)
+            row = connection.execute('SELECT * FROM jobs WHERE id = ?', (job_id,)).fetchone()
+            if row is None:
+                return None
+            failure = connection.execute('SELECT * FROM failures WHERE job_id = ? ORDER BY seq', (job_id,)).fetchone()
+            return _job_record(row, failure)
 
     def list_jobs(self) -> list[Record]:
         """Return every retained job, in submission order."""
         with self._read() as connection:
-            ids = [row['id'] for row in connection.execute('SELECT id FROM jobs ORDER BY seq')]
-            return [self._job_record(connection, job_id) for job_id in ids]
+            rows = connection.execute('SELECT * FROM jobs ORDER BY seq').fetchall()
+            failures: dict[str, sqlite3.Row] = {}
+            for failure in connection.execute('SELECT * FROM failures ORDER BY seq'):
+                failures.setdefault(failure['job_id'], failure)
+            return [_job_record(row, failures.get(row['id'])) for row in rows]
 
     def list_failures(self) -> list[Record]:
         """Return every uncleared failure, oldest first."""
         with self._read() as connection:
             return [_failure_record(row) for row in connection.execute('SELECT * FROM failures ORDER BY seq')]
-
-    @staticmethod
-    def _job_record(connection: sqlite3.Connection, job_id: str) -> Record:
-        """Build a job's representation, with its uncleared failure or None (DESIGN 5.7)."""
-        row = connection.execute('SELECT * FROM jobs WHERE id = ?', (job_id,)).fetchone()
-        failure = connection.execute('SELECT * FROM failures WHERE job_id = ? ORDER BY seq', (job_id,)).fetchone()
-        return {
-            'id': row['id'],
-            'path': row['path'],
-            'language': row['language'],
-            'engine_language': row['engine_language'],
-            'profile': row['profile'],
-            'state': row['state'],
-            'phase': row['phase'],
-            'outcome': row['outcome'],
-            'srt_path': row['srt_path'],
-            'durations': {
-                'queue_wait': row['queue_wait_seconds'],
-                'model_load': row['model_load_seconds'],
-                'decoding': row['decoding_seconds'],
-                'transcription': row['transcription_seconds'],
-                'publication': row['publication_seconds'],
-            },
-            'created_at': _iso(row['created_at']),
-            'started_at': _iso(row['started_at']),
-            'finished_at': _iso(row['finished_at']),
-            'updated_at': _iso(row['updated_at']),
-            'failure': None if failure is None else _failure_record(failure),
-        }
 
     # Worker writes
 
@@ -514,7 +492,7 @@ class Store:
                 if count < MAX_INTERRUPTIONS:
                     self._update(
                         connection, row['id'], JobState.RUNNING, now, state=JobState.QUEUED, phase=None,
-                        started_at=None, interruptions=count,
+                        started_at=None, queue_wait_seconds=None, interruptions=count,
                     )
                     continue
                 logger.warning('Job %s was interrupted %d times; failing it', row['id'], count)
@@ -555,6 +533,33 @@ class Store:
             (uuid.uuid4().hex, job_id, job['path'], job['profile'], failure.phase, failure.category,
              failure.message, now),
         )
+
+
+def _job_record(row: sqlite3.Row, failure: sqlite3.Row | None) -> Record:
+    """Build a job's representation, with its uncleared failure or None (DESIGN 5.7)."""
+    return {
+        'id': row['id'],
+        'path': row['path'],
+        'language': row['language'],
+        'engine_language': row['engine_language'],
+        'profile': row['profile'],
+        'state': row['state'],
+        'phase': row['phase'],
+        'outcome': row['outcome'],
+        'srt_path': row['srt_path'],
+        'durations': {
+            'queue_wait': row['queue_wait_seconds'],
+            'model_load': row['model_load_seconds'],
+            'decoding': row['decoding_seconds'],
+            'transcription': row['transcription_seconds'],
+            'publication': row['publication_seconds'],
+        },
+        'created_at': _iso(row['created_at']),
+        'started_at': _iso(row['started_at']),
+        'finished_at': _iso(row['finished_at']),
+        'updated_at': _iso(row['updated_at']),
+        'failure': None if failure is None else _failure_record(failure),
+    }
 
 
 def _failure_record(row: sqlite3.Row) -> Record:

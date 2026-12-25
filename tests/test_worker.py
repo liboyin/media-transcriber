@@ -802,18 +802,89 @@ def test_a_symlink_that_appears_at_the_srt_path_during_inference_is_refused(serv
     assert list(outside.iterdir()) == []
 
 
-def test_an_abandoned_job_records_nothing(service: Service) -> None:
-    """Inference that returns after abandonment publishes nothing and records nothing (DESIGN 5.9)."""
+def test_an_abandoned_job_records_nothing(service: Service, caplog: pytest.LogCaptureFixture) -> None:
+    """Inference that returns after abandonment publishes, records, and logs no failure (DESIGN 5.9)."""
     job_id = service.submit(service.media())
     service.model.on_transcribe.append(service.worker.abandon)
 
-    service.worker.step(service.store)
+    with caplog.at_level(logging.WARNING, logger=testee.__name__):
+        service.worker.step(service.store)
 
     assert not (service.root / 'video.srt').exists()
     job = service.job(job_id)
     assert job['phase'] == 'transcription'  # it never entered publication
     assert (job['state'], job['failure']) == ('running', None)
     assert service.store.list_failures() == []
+    assert 'was abandoned at shutdown' in caplog.text
+    assert 'failed in phase' not in caplog.text
+
+
+def test_abandoned_decoding_skips_post_abandonment_marker_check_and_failure_log(
+    service: Service, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Killing a decoder after abandonment neither checks the share again nor logs a job failure (DESIGN 5.9)."""
+    import media_transcriber.audio as audio_module
+
+    monkeypatch.setattr(audio_module, 'CHUNK_BYTES', 1000)
+    decoders = DecoderGroup()
+    worker = service.make_worker(decoders=decoders, marker_check_interval=1e9)
+    job_id = service.submit(service.media(samples=10 * audio_module.SAMPLE_RATE))
+
+    real_require = testee.require_marker
+    post_abandon_marker_checks = 0
+
+    def counting_require(root: Path) -> None:
+        nonlocal post_abandon_marker_checks
+        if worker._abandoned.is_set():
+            post_abandon_marker_checks += 1
+        real_require(root)
+
+    killed = False
+    real_checkpoint = worker._decoding_checkpoint
+
+    def abandon_and_kill() -> None:
+        nonlocal killed
+        real_checkpoint()
+        if not killed:
+            killed = True
+            worker.abandon()
+            decoders.kill()
+
+    monkeypatch.setattr(testee, 'require_marker', counting_require)
+    monkeypatch.setattr(worker, '_decoding_checkpoint', abandon_and_kill)
+
+    with caplog.at_level(logging.WARNING, logger=testee.__name__):
+        worker.step(service.store)
+
+    assert post_abandon_marker_checks == 0
+    assert 'was abandoned at shutdown' in caplog.text
+    assert 'failed in phase' not in caplog.text
+    job = service.job(job_id)
+    assert (job['state'], job['failure']) == ('running', None)
+
+
+def test_abandonment_after_publication_returns_skips_finishing_the_job(
+    service: Service, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """If abandonment arrives after `publish_srt` returns, `finish_job` is skipped so recovery resolves it."""
+    job_id = service.submit(service.media())
+    real_publish = testee.publish_srt
+
+    def publish_then_abandon(
+        paths: object, text: str, checkpoint: Callable[[], None], before_link: Callable[[], None],
+    ) -> bool:
+        published = real_publish(paths, text, checkpoint, before_link)  # type: ignore[arg-type]
+        service.worker._abandoned.set()
+        return published
+
+    with patch.object(testee, 'publish_srt', publish_then_abandon), \
+            caplog.at_level(logging.WARNING, logger=testee.__name__):
+        service.worker.step(service.store)
+
+    assert (service.root / 'video.srt').read_text() == SRT_TEXT
+    assert 'was abandoned at shutdown' in caplog.text
+    job = service.job(job_id)
+    assert (job['state'], job['failure']) == ('running', None)
 
 
 def test_a_decoding_failure_with_the_marker_gone_fails_filesystem(service: Service) -> None:

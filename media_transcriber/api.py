@@ -229,7 +229,12 @@ class _Runtime:
         initialize(settings.database)
         engines = dict.fromkeys(profile.engine for profile in settings.profiles.profiles.values())
         self.accelerators = {engine: self._accelerator(engine) for engine in engines}
+        self.engine_versions = {
+            engine: None if (adapter := components.adapters.get(engine)) is None else adapter.library_version()
+            for engine in engines
+        }
         self.decoders = DecoderGroup()
+        self._shutting_down = threading.Event()
         self.worker = Worker(
             open_store=self._open_store, staging_root=settings.staging_dir, profiles=settings.profiles.profiles,
             adapters=components.adapters, monotonic=components.monotonic, on_fatal=self._fatal,
@@ -256,29 +261,40 @@ class _Runtime:
             logger.error('The accelerator of %s is not available; its jobs will fail', engine)
         return available
 
+    def _pause_before_exit(self, seconds: float) -> None:
+        """Wait out the fatal pause, waking at once if graceful shutdown begins meanwhile."""
+        if self.components.sleep is time.sleep:
+            self._shutting_down.wait(seconds)
+        else:
+            self.components.sleep(seconds)
+
     def _fatal(self, error: BaseException) -> None:
         """End the process with status 1 after the fatal pause, for the supervisor to restart it (DESIGN 5.9).
 
         Runs on the worker thread once its run has ended on `error`. There is no graceful shutdown,
         because the fault is typically a broken database, on which the API's database thread can
         block without a bound. The API keeps serving during the pause, and `/health` reports the
-        failed worker. The exit is the contract and the diagnostics are best effort: nothing that
-        the pause or a flush raises can prevent it, because a process left alive without its
-        worker is never restarted.
+        failed worker. If graceful shutdown (`stop`) starts during the pause, `_fatal` wakes and
+        returns without calling `exit_process` so shutdown can finish cleanly. Otherwise the exit
+        is the contract and the diagnostics are best effort: nothing that the pause or a flush
+        raises can prevent it, because a process left alive without its worker is never restarted.
         """
         try:
             logger.critical(
                 'The worker failed (%s); exiting with status 1 in %s seconds for the supervisor to restart the service',
                 type(error).__name__, self.settings.fatal_pause,
             )
-            self.components.sleep(self.settings.fatal_pause)
+            self._pause_before_exit(self.settings.fatal_pause)
+            if self._shutting_down.is_set():
+                return
             logger.critical('Exiting with status 1')
             for flush in (*(handler.flush for handler in logging.getLogger().handlers), sys.stdout.flush,
                           sys.stderr.flush):
                 with contextlib.suppress(Exception):  # a lost log line must not keep the process alive
                     flush()
         finally:
-            self.components.exit_process(1)
+            if not self._shutting_down.is_set():
+                self.components.exit_process(1)
 
     def _open_store(self) -> Store:
         """Open a store with the default busy timeout for the calling thread."""
@@ -313,6 +329,7 @@ class _Runtime:
         inference that cannot be interrupted runs on until the process exits. Restart recovery
         requeues the job (DESIGN 5.9).
         """
+        self._shutting_down.set()
         self.worker.stop()
         self.worker_thread.join(self.settings.shutdown_grace)
         if self.worker_thread.is_alive():
@@ -482,9 +499,7 @@ def create_app(
             'engines': [
                 {
                     'name': engine,
-                    'version': (
-                        None if (adapter := rt.components.adapters.get(engine)) is None else adapter.library_version()
-                    ),
+                    'version': rt.engine_versions[engine],
                     'accelerator_available': available,
                 }
                 for engine, available in rt.accelerators.items()

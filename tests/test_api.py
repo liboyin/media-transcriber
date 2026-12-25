@@ -457,10 +457,20 @@ def test_an_engine_without_adapter_is_reported_unavailable(harness: Harness) -> 
 
 
 def test_health_reports_each_adapter_library_version(harness: Harness) -> None:
-    """Each engine entry in `/health` gets its version from the adapter's `library_version` (DESIGN M28)."""
-    harness.adapter.version = '1.2.3'
+    """Each engine entry in `/health` caches its adapter's `library_version` once at startup (DESIGN M28)."""
+    calls = 0
+
+    def version() -> str:
+        nonlocal calls
+        calls += 1
+        return '1.2.3'
+
+    harness.adapter.library_version = version  # type: ignore[method-assign]
     for running in run_api(harness):
-        assert running.health()[1]['engines'] == [{'name': 'fake', 'version': '1.2.3', 'accelerator_available': True}]
+        for _ in range(3):
+            assert running.health()[1]['engines'] == [{'name': 'fake', 'version': '1.2.3',
+                                                       'accelerator_available': True}]
+    assert calls == 1
 
 
 # Isolation from the share (DESIGN 5.1)
@@ -529,6 +539,28 @@ def test_the_fatal_exit_happens_even_when_the_pause_fails(harness: Harness) -> N
     assert exits == [1]
     runtime._api_db.stop(0.1)
     runtime._health_db.stop(0.1)
+
+
+def test_stop_during_fatal_pause_wakes_promptly_without_exiting_process(
+    harness: Harness, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Graceful shutdown during `_fatal`'s pause wakes promptly and skips `exit_process(1)` (DESIGN 5.9)."""
+    harness.settings = replace(harness.settings, fatal_pause=30.0, shutdown_grace=10.0)
+    exits: list[int] = []
+    components = testee.Components(adapters={'fake': harness.adapter}, exit_process=exits.append)
+    with patch.object(Store, 'recover', side_effect=sqlite3.OperationalError('disk I/O error')):
+        runtime = testee._Runtime(harness.settings, components)
+        runtime.start()
+        poll_until(lambda: runtime.worker.failed, 'the worker to enter its fatal pause', timeout=WAIT_SECONDS)
+        started = time.perf_counter()
+        with caplog.at_level(logging.WARNING, logger=testee.__name__):
+            runtime.stop()
+        elapsed = time.perf_counter() - started
+    # Well below both the 10-second grace and 30-second fatal pause; proves `_shutting_down.wait` woke at once.
+    assert elapsed < 1.0
+    assert not runtime.worker_thread.is_alive()
+    assert exits == []
+    assert 'did not stop within the shutdown grace' not in caplog.text
 
 
 def test_the_default_exit_ends_the_process_at_once(process_exits: ProcessExits) -> None:

@@ -155,6 +155,29 @@ def test_every_submission_creates_a_new_job(store: testee.Store) -> None:
     assert [job['id'] for job in store.list_jobs()] == [first['id'], second['id']]
 
 
+def test_list_jobs_embeds_failures_in_two_queries(store: testee.Store) -> None:
+    """`list_jobs` embeds each job's oldest uncleared failure using two SELECT queries regardless of job count."""
+    first = submit(store, 'one.mp4')['id']
+    second = submit(store, 'two.mp4')['id']
+    third = submit(store, 'three.mp4')['id']
+    finish_done(store, str(first))
+    fail(store, str(second))
+
+    selects: list[str] = []
+    assert store._connection is not None
+    store._connection.set_trace_callback(lambda sql: selects.append(sql) if sql.lstrip().startswith('SELECT') else None)
+    try:
+        listed = store.list_jobs()
+    finally:
+        store._connection.set_trace_callback(None)
+
+    assert len(selects) == 2
+    assert [job['id'] for job in listed] == [first, second, third]
+    assert listed[0]['failure'] is None
+    assert listed[1]['failure'] == store.list_failures()[0]
+    assert listed[2]['failure'] is None
+
+
 def test_get_job_returns_none_for_an_unknown_job(store: testee.Store) -> None:
     """An unknown ID reads as None, which the API turns into 404."""
     assert store.get_job('unknown') is None
@@ -314,15 +337,17 @@ def test_clear_failure_deletes_one_failure(store: testee.Store) -> None:
     assert store.clear_failure(str(target['id'])) is None
 
 
-def test_recover_requeues_running_jobs_below_the_cap(store: testee.Store) -> None:
-    """A job left running returns to queued without its phase or start, ready to run again (DESIGN 5.9)."""
+def test_recover_requeues_running_jobs_below_the_cap(store: testee.Store, clock: Clock) -> None:
+    """A job left running returns to queued without its phase, start, or queue wait, ready to run again (DESIGN 5.9)."""
     job_id = str(submit(store)['id'])
+    clock.advance(25.0)
     store.start_job(job_id)
     store.set_phase(job_id, testee.Phase.TRANSCRIPTION)
     store.recover()
     job = store.get_job(job_id)
     assert job is not None
     assert (job['state'], job['phase'], job['started_at'], job['failure']) == ('queued', None, None, None)
+    assert job['durations']['queue_wait'] is None  # type: ignore[index]
     assert store.next_job() is not None
 
 
