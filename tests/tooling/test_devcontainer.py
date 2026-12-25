@@ -123,8 +123,9 @@ def test_devcontainer_runs_the_creation_hook():
 def test_devcontainer_compose_config_is_valid(tmp_path: Path):
     """The devcontainer Compose file validates cleanly without `.env` or a Docker daemon."""
     compose_bin = shutil.which('docker-compose')
-    if compose_bin is None:
-        pytest.skip('docker-compose is installed on the next devcontainer rebuild (T2)')
+    assert compose_bin is not None, (
+        'docker-compose must be installed on PATH in the devcontainer (Dockerfile dev stage)'
+    )
     shutil.copy2(DEVCONTAINER.parent / 'Dockerfile', tmp_path / 'Dockerfile')
     compose_dir = tmp_path / '.devcontainer'
     compose_dir.mkdir()

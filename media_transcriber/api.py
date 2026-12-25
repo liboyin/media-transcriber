@@ -467,7 +467,7 @@ def create_app(
         try:
             await rt.check_database()
         except (sqlite3.Error, RuntimeError, TimeoutError) as error:
-            # RuntimeError: opening the API's store found another schema version.
+            # RuntimeError: opening the health store found another schema version.
             database_error = str(error) or type(error).__name__
         worker = rt.worker
         check, activity = worker.staging_check, worker.activity

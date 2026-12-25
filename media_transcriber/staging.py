@@ -226,8 +226,7 @@ def publish_srt(
             Publication never creates a directory.
         NotAFileError: If something other than a file is at the SRT path.
         FileExistsError: If something other than a file appeared at the SRT path meanwhile.
-        OSError: If staging, writing or linking fails, for example on a filesystem without hard
-            links.
+        OSError: If staging, writing, linking or the rename fallback fails.
     """
     checkpoint()
     if not paths.media.is_file():
