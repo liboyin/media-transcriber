@@ -18,7 +18,7 @@ These tasks are outside the sequence:
 
 - T2 collects host checks as tasks land.
 - T10 waits for the CUDA machine (DESIGN M15).
-- T24 and T26 are proposals from the 2026-12-25 review awaiting user disposition.
+- T26 is deferred until after T9 lands.
 
 ## Shared constraints
 
@@ -31,9 +31,8 @@ A host check needs a Docker daemon, a real accelerator or real host data, and ru
 - [T10](open/T10.md) — Medium, blocked on the CUDA machine. Production CUDA image and Compose service.
 - [T11](open/T11.md) — Medium. Mac deployment with launchd.
 - [T23](open/T23.md) — Medium. Worker abandonment, fatal-pause shutdown, recovery queue wait, and cached health versions.
-- [T24](open/T24.md) — Low, proposal awaiting DESIGN decision. Startup preflight for ffmpeg, profile validity, and database directory.
-- [T25](open/T25.md) — Low. Enforce devcontainer Compose check, fix doc drift, and prune T2.md.
-- [T26](open/T26.md) — Low, proposal awaiting user disposition. Reusable host-only contract-test smoke script.
+- [T25](open/T25.md) — Low. Enforce devcontainer Compose check, fix doc drift, and reorganize T2.md.
+- [T26](open/T26.md) — Low, deferred until after T9. Reusable host-only contract-test smoke script.
 
 ## Deferred findings
 
