@@ -385,7 +385,9 @@ class Store:
         with self._read() as connection:
             rows = connection.execute('SELECT * FROM jobs ORDER BY seq').fetchall()
             failures: dict[str, sqlite3.Row] = {}
-            for failure in connection.execute('SELECT * FROM failures ORDER BY seq'):
+            for failure in connection.execute(
+                'SELECT * FROM failures WHERE job_id IN (SELECT id FROM jobs) ORDER BY seq',
+            ):
                 failures.setdefault(failure['job_id'], failure)
             return [_job_record(row, failures.get(row['id'])) for row in rows]
 

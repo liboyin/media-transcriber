@@ -155,8 +155,12 @@ def test_every_submission_creates_a_new_job(store: testee.Store) -> None:
     assert [job['id'] for job in store.list_jobs()] == [first['id'], second['id']]
 
 
-def test_list_jobs_embeds_failures_in_two_queries(store: testee.Store) -> None:
-    """`list_jobs` embeds each job's oldest uncleared failure using two SELECT queries regardless of job count."""
+def test_list_jobs_embeds_failures_in_two_queries(store: testee.Store, clock: Clock) -> None:
+    """`list_jobs` embeds each retained job's failure in two indexed queries without scanning expired failures."""
+    expired = submit(store, 'expired.mp4')['id']
+    fail(store, str(expired))
+    clock.advance(RETENTION + 1)
+
     first = submit(store, 'one.mp4')['id']
     second = submit(store, 'two.mp4')['id']
     third = submit(store, 'three.mp4')['id']
@@ -172,9 +176,11 @@ def test_list_jobs_embeds_failures_in_two_queries(store: testee.Store) -> None:
         store._connection.set_trace_callback(None)
 
     assert len(selects) == 2
+    plan = ' '.join(row['detail'] for row in store._connection.execute(f'EXPLAIN QUERY PLAN {selects[1]}'))
+    assert 'SEARCH failures USING INDEX failures_by_job' in plan
     assert [job['id'] for job in listed] == [first, second, third]
     assert listed[0]['failure'] is None
-    assert listed[1]['failure'] == store.list_failures()[0]
+    assert listed[1]['failure'] == [f for f in store.list_failures() if f['job_id'] == second][0]
     assert listed[2]['failure'] is None
 
 

@@ -544,21 +544,37 @@ def test_the_fatal_exit_happens_even_when_the_pause_fails(harness: Harness) -> N
 def test_stop_during_fatal_pause_wakes_promptly_without_exiting_process(
     harness: Harness, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Graceful shutdown during `_fatal`'s pause wakes promptly and skips `exit_process(1)` (DESIGN 5.9)."""
+    """Graceful shutdown interrupts an active `_fatal` wait promptly and skips `exit_process(1)` (DESIGN 5.9)."""
     harness.settings = replace(harness.settings, fatal_pause=30.0, shutdown_grace=10.0)
     exits: list[int] = []
+    entered_wait = threading.Event()
+
+    class SignallingEvent(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            entered_wait.set()
+            return super().wait(timeout)
+
     components = testee.Components(adapters={'fake': harness.adapter}, exit_process=exits.append)
+    stopped = False
     with patch.object(Store, 'recover', side_effect=sqlite3.OperationalError('disk I/O error')):
         runtime = testee._Runtime(harness.settings, components)
+        runtime._shutting_down = SignallingEvent()
         runtime.start()
-        poll_until(lambda: runtime.worker.failed, 'the worker to enter its fatal pause', timeout=WAIT_SECONDS)
-        started = time.perf_counter()
-        with caplog.at_level(logging.WARNING, logger=testee.__name__):
-            runtime.stop()
-        elapsed = time.perf_counter() - started
+        try:
+            assert entered_wait.wait(WAIT_SECONDS)
+            assert runtime.worker.failed
+            started = time.perf_counter()
+            with caplog.at_level(logging.WARNING, logger=testee.__name__):
+                runtime.stop()
+                stopped = True
+            elapsed = time.perf_counter() - started
+        finally:
+            if not stopped:
+                runtime.stop()
+            runtime.worker_thread.join(WAIT_SECONDS)
+            assert not runtime.worker_thread.is_alive()
     # Well below both the 10-second grace and 30-second fatal pause; proves `_shutting_down.wait` woke at once.
     assert elapsed < 1.0
-    assert not runtime.worker_thread.is_alive()
     assert exits == []
     assert 'did not stop within the shutdown grace' not in caplog.text
 
