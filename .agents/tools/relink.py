@@ -6,6 +6,8 @@ are paths from the repository's root, each with an optional ``#fragment``:
 
 - ``relink.py AGENTS.md#tests WORKFLOW.md#tests`` repoints the links to one heading.
 - ``relink.py docs/old.md docs/new.md`` repoints every link to the file, and each link keeps its fragment.
+- ``relink.py AGENTS.md#tests docs/tests.md`` repoints the links to a heading that became a whole file. They lose
+  the fragment.
 
 A link's label changes too when it is exactly the old file's name, such as ``AGENTS.md`` or ```AGENTS.md```.
 It becomes the new file's name. ``check_docs.py`` counts neither change as a changed line, so a line that the
@@ -99,8 +101,14 @@ def rewrite(name: str, label: str, destination: str, old: tuple[str, str | None]
     relative = '' if new_path == name else posixpath.relpath(new_path, directory or '.')
     if '%' in path:
         relative = quote(relative, safe='/')
-    kept = new_fragment if new_fragment is not None else (fragment if hash_mark else None)
-    rewritten = relative + ('' if kept is None else f'#{kept}')
+    # A link keeps its own fragment only when a whole file moves. A heading that became a file left it behind.
+    whole_file = old_fragment is None and hash_mark
+    kept = new_fragment if new_fragment is not None else (fragment if whole_file else None)
+    if kept is None:
+        # Without a fragment, a link inside its own file would be empty, so it names the file.
+        rewritten = relative or posixpath.basename(name)
+    else:
+        rewritten = f'{relative}#{kept}'
     label = _label(label, old_path, new_path) if old_path != new_path else label
     return label, f'<{rewritten}>' if bracketed or _NEEDS_BRACKETS.search(rewritten) else rewritten
 

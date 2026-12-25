@@ -5,7 +5,8 @@ Run it from the repository before every commit that touches a Markdown file. It 
 each problem, as ``path:line: rule: message``.
 
 Links: each relative link resolves inside the repository, and each anchor exists in its target file,
-as a heading or as an HTML anchor tag such as ``<a id="d54"></a>``.
+as a heading or as an HTML anchor tag such as ``<a id="d54"></a>``. A link spells its path in the case that Git
+lists, because Linux tells ``Tests/`` from ``tests/`` and a usual macOS volume does not.
 
 Tasks: each file in ``tasks/open/`` has one line in the index of ``tasks/TODO.md``, no ID is both open
 and closed, the name of a task file is a task ID, and its title starts with that ID.
@@ -50,12 +51,13 @@ from __future__ import annotations
 
 import argparse
 import os
+import posixpath
 import re
 import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
 _TOOLS_DIR = str(Path(__file__).resolve().parent)
@@ -154,6 +156,15 @@ class _Cache:
         self.repo = repo
         self._texts: dict[str, str] = {}
         self._anchors: dict[str, set[str]] = {}
+        self._paths: set[str] | None = None
+
+    def paths(self) -> set[str]:
+        """Return every path that Git tracks or could add, and each of their directories, caching the result."""
+        if self._paths is None:
+            listed = git(self.repo, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
+            names = {PurePosixPath(name) for name in listed.split('\0') if name}
+            self._paths = {path.as_posix() for name in names for path in (name, *name.parents)}
+        return self._paths
 
     def read(self, name: str) -> str:
         """Return ``read(self.repo, name)``, caching each path's text."""
@@ -478,6 +489,16 @@ def locate(repo: Path, name: str, link: str) -> tuple[Path, str, bool] | None:
     return target, fragment, not path.startswith('/') and target.is_relative_to(repo)
 
 
+def other_spelling(paths: set[str], path: str) -> str | None:
+    """Return the member of ``paths`` that differs from ``path`` only in case, or None if there is none.
+
+    A path that ``paths`` holds exactly has no other spelling, and neither does one that Git does not list.
+    """
+    if path in paths:
+        return None
+    return min((name for name in paths if name.casefold() == path.casefold()), default=None)
+
+
 def link_problem(cache: _Cache, name: str, link: str) -> str | None:
     """Return what is wrong with one link destination in the file ``name``, or None.
 
@@ -492,6 +513,10 @@ def link_problem(cache: _Cache, name: str, link: str) -> str | None:
         return f'{link} is not a relative path in the repository'
     if not target.exists():
         return f'{link} does not exist'
+    # The path as the link spells it, because resolving a path on macOS keeps a wrong case.
+    written = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(link.partition('#')[0])))
+    if spelling := other_spelling(cache.paths(), written):
+        return f'{link} exists only as {spelling}, in another case, which Linux does not find'
     if fragment and target.suffix == '.md' and target.is_file():
         if fragment not in cache.anchors(str(target.relative_to(cache.repo))):
             return f'{link} names no heading in its target'

@@ -3,15 +3,19 @@
 
 ``close_task.py ID`` does the mechanical steps of closing a task under the task rules (tasks/README.md):
 
-1. ``git mv tasks/open/ID.md tasks/closed/ID.md``.
+1. Move ``tasks/open/ID.md`` to ``tasks/closed/ID.md``.
 2. Remove the task's line from the index of ``tasks/TODO.md``.
 3. Rewrite each relative link that the move changed. Inside the record, a link to a sibling open task becomes
    ``../open/<ID>.md``, and a link to a closed task becomes ``<ID>.md``. In every other Markdown file, a link
    to the task points to its closed file. A link in code is left alone, and a link keeps its fragment.
 
+It stages nothing: the Git index stays as it was, so no other commit takes a part of the closing along. Stage
+both paths of the move and each file that it names with the closing commit.
+
 It prints each file that it changed, and the steps that are left to the agent: the Outcome line, the record's
-sections and the documents that the task made stale. It changes nothing when a check refuses: an ID that is
-not a task ID, a task with no open file, or a task that is already closed.
+sections, the documents that the task made stale and the staging. It changes nothing when a check refuses: an
+ID that is not a task ID, a task with no open file, a task that is already closed, or a file that Git would not
+move, such as an untracked one.
 
 The tool needs Python 3.9 or later and Git. It uses only the standard library.
 """
@@ -118,9 +122,12 @@ def _rewrite_text(text: str, old_dir: str, new_dir: str, moved: bool, old: str, 
 def close(repo: Path, task: str) -> list[str]:
     """Move the task's file, drop its index line and rewrite the links; return a line for each change.
 
+    The edits stay in the working tree. The Git index is not changed.
+
     Raises:
         ValueError: If ``task`` is not a task ID, has no open file, or is already closed.
-        subprocess.CalledProcessError: If ``git mv`` fails.
+        subprocess.CalledProcessError: If Git would refuse to move the file.
+        OSError: If the move or an edit fails.
     """
     config = check_docs.load_config(repo)
     if not re.fullmatch(config.task_id, task):
@@ -134,8 +141,12 @@ def close(repo: Path, task: str) -> list[str]:
     # A link could carry the edit to a file that this checkout's history cannot restore.
     if index.is_symlink() or common.has_symlink_parent(repo, check_docs.INDEX_FILE):
         raise ValueError(f'{check_docs.INDEX_FILE} is a symlink or lies below one; edit it by hand')
-    # The move comes first: if Git refuses it, no file has been edited yet.
-    check_docs.git(repo, 'mv', old, new)
+    # The move comes first: if it is refused or fails, no file has been edited yet. ``git mv`` would stage the
+    # move without the edits below, so Git only checks it (T77).
+    check_docs.git(repo, 'mv', '--dry-run', old, new)
+    # Listed before the move, because an ignore rule can hide the moved file, which is not tracked yet.
+    names = [new if name == old else name for name in check_docs.markdown_files(repo)]
+    (repo / old).rename(repo / new)
     changes = [f'moved {old} to {new}']
     if index.is_file():
         lines = index.read_text(encoding='utf-8').split('\n')
@@ -144,7 +155,7 @@ def close(repo: Path, task: str) -> list[str]:
         if len(kept) != len(lines):
             index.write_text('\n'.join(kept), encoding='utf-8')
             changes.append(f'removed the index line from {check_docs.INDEX_FILE}')
-    for name in check_docs.markdown_files(repo):
+    for name in names:
         if common.has_symlink_parent(repo, name):
             changes.append(f'skipped {name}, which lies below a symlink')
             continue
@@ -182,7 +193,8 @@ def main(argv: list[str] | None = None) -> int:
         print(change)
     print(
         'close_task: left to you: replace the priority line with an **Outcome:** line, append the closed sections, '
-        'update the documents that the task made stale, and run .agents/tools/check_docs.py.',
+        'update the documents that the task made stale, stage both paths of the move and each file named above, '
+        'and run .agents/tools/check_docs.py.',
     )
     return 0
 

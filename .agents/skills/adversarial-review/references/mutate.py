@@ -11,7 +11,9 @@ text match the file's bytes literally, line endings included, so a multiline sni
 spells each line ending as ``\r\n``. Each mutant's
 pytest arguments are the narrowest tests that observe its invariant, run in a fresh process with
 every path, the home directory and the temporary directory inside the copy. The copy holds the
-tracked files. The baseline and each mutant
+tracked files as they are in the working tree. If some have uncommitted edits, the evidence and the
+standard error name them on a WARNING line, because the run then describes content that no commit
+holds. The baseline and each mutant
 run in their own new copy of the candidate, with new home and temporary directories, so nothing that
 one run leaves behind reaches another. Each pytest process runs in a process group of its own, which
 is killed when the run ends or times out, before its copy is removed. A watcher process in the group
@@ -27,7 +29,9 @@ file reads STALE and does not run, usually because a fix rewrote that line; the 
 and the run exits 1, so a stale mutant is never evidence.
 
 KILLED is a mechanical result, not yet accepted evidence. Another exception that the mutated code
-itself raises, such as a TypeError, also reads KILLED. Read each kill's BEHAVIORAL line, the test and
+itself raises also reads KILLED. If a TypeError or an AttributeError starts in the mutated file, a
+WARNING line says so, because the code may have crashed. The verdict stays, because such an exception
+can also be the behavior that the test protects. Read each kill's BEHAVIORAL line, the test and
 the failure, and accept the kill only if that failure shows the protected invariant breaking. The
 evidence file holds, for each mutant, the replacement, the failing tests and that line, which is what a
 durable record keeps.
@@ -97,6 +101,25 @@ _RESULTS = []
 _WORKERS_STARTED = set()
 _WORKER_PROVENANCE = {}
 _WORKER_ERRORS = {}
+# Read once, before a test can change the environment. Without a mutant, this is the copy itself, which is no file.
+_COPY = Path(os.environ['MUTATE_SCRATCH'])
+_MUTATED_FILE = (_COPY / os.environ['MUTATE_TARGET']).resolve()
+
+
+def _crash_line(excinfo):
+    """Return the line of the mutated file that raised a TypeError or an AttributeError, else None.
+
+    Neither the type nor the place proves a crash, so the result supports a warning and never a verdict.
+    """
+    if not isinstance(excinfo.value, (TypeError, AttributeError)):
+        return None
+    frame = excinfo.tb
+    while frame.tb_next is not None:
+        frame = frame.tb_next
+    # A relative name, such as that of a script that a test runs, starts where pytest runs. Joining an absolute one
+    # to the copy leaves it as it is.
+    file = _COPY / frame.tb_frame.f_code.co_filename
+    return frame.tb_lineno if file.resolve() == _MUTATED_FILE else None
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -117,13 +140,20 @@ def pytest_testnodedown(node, error):
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Record why each test failed, marking broken code as non-behavioral."""
+    """Record why each test failed, marking broken code as non-behavioral and warning of a possible crash."""
     outcome = yield
     report = outcome.get_result()
     if report.failed and call.excinfo is not None:
         broken = isinstance(call.excinfo.value, (SyntaxError, ImportError, NameError))
         kind = 'NON_BEHAVIORAL' if broken else 'BEHAVIORAL'
         _DETAILS.append(f'{kind} {item.nodeid}: {call.excinfo.exconly()[:300]!r}')
+        line = _crash_line(call.excinfo)
+        if line is not None:
+            error = type(call.excinfo.value).__name__
+            _DETAILS.append(
+                f'WARNING {item.nodeid}: line {line} of the mutated file raised the {error}. '
+                'Unless that exception is the behavior under test, change the mutant until the code runs.'
+            )
 
 
 def pytest_runtest_logreport(report):
@@ -284,6 +314,26 @@ def candidate_files(repo: Path) -> list[str]:
     return [name for name in tracked if (repo / name).is_symlink() or (repo / name).is_file()]
 
 
+def uncommitted_warning(repo: Path) -> str | None:
+    """Return a warning that names the tracked files with uncommitted edits, or None if there are none.
+
+    It is no refusal, so that a developer can probe an edit before its commit. ``git status`` compares
+    without the optional lock, so that it does not rewrite the repository's index.
+    """
+    status = common.run_git(
+        repo, '--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=no', '--no-renames',
+    ).stdout
+    # Each entry is two status letters, a space and the path.
+    names = [os.fsdecode(entry[3:]) for entry in status.split(b'\0') if entry]
+    if not names:
+        return None
+    more = f' and {len(names) - 8} more' if len(names) > 8 else ''
+    return (
+        f'WARNING uncommitted edits to tracked files: {", ".join(map(repr, names[:8]))}{more}. The copy holds them, '
+        'so this run is not evidence for a commit.'
+    )
+
+
 def copy_candidate(repo: Path, tree: Path, names: list[str]) -> None:
     """Copy the named files into ``tree``, keeping modes and recreating repository-relative symlinks.
 
@@ -433,8 +483,12 @@ def load_mutants(path: Path) -> list[Mutant]:
 
 def run_tests(
     scratch: Scratch, tree: Path, owned: Path, tests: list[str], timeout: float, *, exitfirst: bool = False,
+    mutated: str = '',
 ) -> Run:
     """Run pytest in a fresh process whose environment is built from scratch rather than inherited.
+
+    ``mutated`` is the root-relative path of the file that a mutant changed, so that the plugin can warn
+    of an exception that starts there. It is empty for a run without a mutant.
 
     The process joins a process group that a watcher process leads, and the group is killed before this
     returns, after a timeout as after an exit, so that no process of the run outlives it. The watcher
@@ -448,6 +502,7 @@ def run_tests(
         'PYTHONUTF8': '1', 'PYTHONPATH': os.pathsep.join((str(tree), str(scratch.plugin))),
         'PYTHONDONTWRITEBYTECODE': '1', 'MUTATE_SCRATCH': str(tree), 'MUTATE_REPO': str(scratch.repo),
         'MUTATE_REPORT': str(report), 'MUTATE_PACKAGE': scratch.package,
+        'MUTATE_TARGET': mutated,
     }
     # --no-cov: the repository's coverage threshold applies to the whole suite, not to a selection.
     command = [
@@ -556,6 +611,8 @@ def advice(run: Run) -> str:
 def scratch_copy(repo: Path, additions: list[tuple[Path, str]]) -> Iterator[Scratch]:
     """Yield an owned copy of the candidate with the additions applied; delete it on exit.
 
+    A warning of uncommitted edits goes to the evidence header and to the standard error.
+
     Raises:
         ValueError: If the configuration names no package, or a path cannot be copied safely.
     """
@@ -570,6 +627,10 @@ def scratch_copy(repo: Path, additions: list[tuple[Path, str]]) -> Iterator[Scra
         copy_candidate(repo, candidate, names)
         digest = candidate_digest(candidate, names)
         lines = [f'CANDIDATE sha256={digest} files={len(names)} randomly-seed={_RANDOM_SEED}']
+        warning = uncommitted_warning(repo)
+        if warning is not None:
+            print(f'mutate: {warning}', file=sys.stderr)
+            lines.append(warning)
         lines += [add_file(candidate, source, name) for source, name in additions]
         yield Scratch(root, candidate, plugin, repo, package, '\n'.join(lines) + '\n', tuple(names))
 
@@ -678,7 +739,7 @@ def run_mutants(
             try:
                 replace_text(run_tree, mutant.path, original.replace(mutant.old, mutant.new), mode)
                 return position, mutant, run_tests(
-                    scratch, run_tree, run_owned, mutant.tests, timeout, exitfirst=True,
+                    scratch, run_tree, run_owned, mutant.tests, timeout, exitfirst=True, mutated=mutant.path,
                 )
             finally:
                 shutil.rmtree(run_tree.parent, ignore_errors=True)

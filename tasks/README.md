@@ -61,7 +61,7 @@ Before implementation, expand the task's file in place into a boundary. Use the 
 
 Close a task in the candidate, before its review. Do these steps in the closing commit:
 
-1. Run `.agents/tools/close_task.py <ID>`. It moves `open/<ID>.md` to `closed/<ID>.md` with `git mv`, removes the task's line from TODO's index, and fixes every link that the move changed. The accepted boundary then becomes the record's "Origin and boundary" without a copy.
+1. Run `.agents/tools/close_task.py <ID>`. It moves `open/<ID>.md` to `closed/<ID>.md`, removes the task's line from TODO's index, and fixes every link that the move changed. It stages nothing. The accepted boundary then becomes the record's "Origin and boundary" without a copy.
 2. Replace the priority line under the title with a one-line `**Outcome:**`.
 3. Append the remaining sections of the [closed record](#closed-record).
 4. Update only the documents that the task made stale:
@@ -73,7 +73,7 @@ Close a task in the candidate, before its review. Do these steps in the closing 
 
 These rules apply to the record:
 
-- Before the review, the record names which invariants need mutation evidence and omits the final review, gate and mutation sections instead of writing `Pending.` placeholders. Run `mutate.py --repo <reviewer-worktree>` after `prepare` so the digest matches the committed tip, and put the results in the working record. After the review passes, append the verdict and evidence to the record and change nothing else.
+- Before the review, the record names which invariants need mutation evidence and omits the final review, gate and mutation sections instead of writing `Pending.` placeholders. Run the [scratch runner](../.agents/skills/adversarial-review/references/scratch-testing.md#the-scratch-runner) against the reviewer worktree after `prepare`, so that the evidence matches the committed tip, and put the results in the working record. After the review passes, append the verdict and evidence to the record and change nothing else.
 - Before the review, the record cites no commit of the candidate, because a squash before the review can rewrite them.
 - The appended evidence MAY cite the reviewed tip and the candidate's commits, because the landing keeps them.
 - If a check or the review was not performed, state that and the reason. A review waiver is not a passed review.

@@ -105,7 +105,7 @@ TRANSCRIBER_WEIGHTS_DIR=/path/to/weights python3 -m media_transcriber
 
 ## Updating dependencies
 
-[.agents/README.md](.agents/README.md#updating-dependencies) owns the shared `scripts/update-dependencies.sh` workflow for `pyproject.toml` and `uv.lock`.
+The [Python guide](.agents/languages/python.md#updating-dependencies) owns the shared `scripts/update-dependencies.sh` workflow for `pyproject.toml` and `uv.lock`.
 
 - `faster-whisper` is a runtime dependency only on Linux (`sys_platform == 'linux'`, [T20](tasks/closed/T20.md)), and `mlx-whisper` is a runtime dependency only on macOS (`sys_platform == 'darwin'`, [T5](tasks/closed/T5.md#dependency-measurement)). Each platform installs only its own engine stack while keeping `huggingface-hub` for offline cache resolution.
 - The update script resolves directly against PyPI unless you configure another index in `uv`, and then syncs the container's `/opt/venv` with `uv sync --locked`.

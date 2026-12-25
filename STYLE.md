@@ -45,6 +45,7 @@ The rules follow ASD-STE100 and ISO 24495-1 loosely. Full compliance with either
 - **Governance file:** a file that tells agents how to work. [WORKFLOW.md](WORKFLOW.md#governance-files) lists them.
 - **Handoff:** the main agent's final message to the user about a change.
 - **Host check:** a check that needs what the development environment lacks, such as a Docker daemon, a real accelerator or real host data. AGENTS.md defines the project's host checks.
+- **Language guide:** the file under `.agents/languages/` that holds the setup, the gates, the coverage and the mutation testing of one language.
 - **Main agent:** the agent that implements the change and reports to the user.
 - **Mutant:** a deliberate defect placed in a scratch copy to show that a test fails when a property breaks.
 - **Mutation evidence:** the record of mutants, the tests that ran against them, and the results.
@@ -56,6 +57,7 @@ The rules follow ASD-STE100 and ISO 24495-1 loosely. Full compliance with either
 - **Reviewer worktree:** the fresh Git worktree at the tip that `worktree_gates.py prepare` creates for the reviewer. Its root is its top-level directory, which every reviewer path uses.
 - **Revisit trigger:** the event that makes an agent reconsider a deferral.
 - **Scratch copy:** a disposable copy of the reviewer worktree, outside the repository, for tests and mutants.
+- **Scratch runner:** the tool that runs tests and mutants in a scratch copy, such as `mutate.py` for Python.
 - **Synced file:** a file that `.agents/tools/sync.py` installs from a release of `agent-workflow-common`. It changes only through a new release.
 - **Task group:** related tasks that one agent implements and reviews together.
 - **Test-owned:** created by a test, and removed or restored by the same test.

@@ -35,11 +35,14 @@ value is a string.
     }}
 
 ``model`` and ``effort`` name the reviewer's model and reasoning effort. They are required, because the
-configuration is the only place that names them. ``skill`` is the path of the review skill, and the
+configuration owns the default. ``--model`` and ``--effort`` replace them for one run, when the user selects
+another reviewer. Each run reads the configuration again, so repeat them for each follow-up of that review. The
+``REVIEWER`` line prints the values that the run used. ``skill`` is the path of the review skill, and the
 example shows its default. ``safety`` is a project rule that the first prompt states, and its default
 is none.
 
-The tool needs Python 3.9 or later, Git and the Codex CLI. It uses only the standard library.
+The tool needs Python 3.9 or later, Git and a Codex CLI whose ``codex exec`` has ``--effort``. It uses only the
+standard library.
 """
 
 from __future__ import annotations
@@ -200,7 +203,7 @@ def codex_command(prompt: str, session: str | None, config: Config) -> list[str]
     """Return the Codex CLI command for a first assessment, or for resuming ``session``."""
     options = [
         '--dangerously-bypass-approvals-and-sandbox', '--model', config.model,
-        '-c', f'model_reasoning_effort="{config.effort}"', '--json',
+        '--effort', config.effort, '--json',
     ]
     if session is None:
         return ['codex', 'exec', *options, prompt]
@@ -246,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
         help="an accepted boundary; required for a first assessment; repeat it for each task of a group",
     )
     parser.add_argument('--purpose', help='the purpose in a few sentences; required for a first assessment')
+    parser.add_argument('--model', help="the reviewer's model for this run; default: dispatch.model")
+    parser.add_argument('--effort', help="the reviewer's reasoning effort for this run; default: dispatch.effort")
     parser.add_argument('--scope', help='the in-scope paths; default: every path that the range changes')
     parser.add_argument(
         '--resume', metavar='SESSION',
@@ -268,6 +273,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error('--delta needs --resume')
         if not (args.boundary and args.purpose):
             parser.error('a first assessment needs --boundary and --purpose')
+    selected = {key: value for key, value in (('model', args.model), ('effort', args.effort)) if value is not None}
+    for key, value in selected.items():
+        if not value.strip():
+            parser.error(f'--{key} must not be blank')
     if not args.dry_run and args.log is None:
         parser.error('a dispatch needs --log')
     target = args.target.resolve()
@@ -279,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
                 '--previous and the reviewer worktree of the previous assessment',
             )
         root = Path(review['ROOT'])
-        config = load_config(root)
+        config = dataclasses.replace(load_config(root), **selected)
     except ValueError as error:
         print(f'dispatch: {error}', file=sys.stderr)
         return 2
@@ -307,6 +316,7 @@ def main(argv: list[str] | None = None) -> int:
             codex_command(prompt, args.resume, config), cwd=root, stdin=subprocess.DEVNULL, stdout=log,
         ).returncode
     session, report = parse_events(args.log.read_text(encoding='utf-8').splitlines())
+    print(f'REVIEWER {config.model} {config.effort}')
     print(f'SESSION {session}')
     print(report)
     if status != 0:

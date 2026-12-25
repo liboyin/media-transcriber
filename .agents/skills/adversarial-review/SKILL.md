@@ -25,7 +25,7 @@ If you want to reuse earlier mutation evidence, such as after a cosmetic fix, re
 - Replace the reviewer only for unrelated work, a substantial redesign or an unavailable reviewer. Record the reason, and transfer the open findings and dispositions.
 - Compaction or a new user turn alone is not a reason to replace the reviewer.
 
-The `dispatch` object of `agent-workflow.json` names the reviewer's `model` and `effort`. Both ways of starting the reviewer use those values, unless the user selects otherwise. How to start it depends on the main agent's harness:
+The `dispatch` object of `agent-workflow.json` names the reviewer's `model` and `effort`. Both ways of starting the reviewer use those values, unless the user selects another model or effort for a review. That choice then covers the review and its follow-ups, and `dispatch.py` takes it as `--model` and `--effort`. How to start it depends on the main agent's harness:
 
 - **Codex:** use `spawn_agent` with `fork_turns: "none"`, and pass the configured model as `model` and the effort as `reasoning_effort`. Continue the recorded reviewer with `followup_task`.
 - **Any other harness,** such as Claude Code or Gemini CLI: run `.agents/tools/dispatch.py` from the repository root. It reads the same configuration, writes the prompt, starts or resumes the Codex CLI, and prints the session ID and the report. Its `--help` text lists the arguments.
@@ -42,11 +42,12 @@ Wait for the reviewer's exit status and report before you decide on any finding.
 
 ### 1. Commit and prepare (main agent)
 
-1. Commit the candidate on a work branch. Close each task in it under the [task rules](../../../tasks/README.md#close-a-task), naming the invariants that need mutation evidence and omitting the final review and evidence sections until landing. You MAY squash its commits now, before the first preparation.
-2. Run `worktree_gates.py prepare <path>` from the source checkout, with a new path outside the repository. [worktree_gates.py](references/worktree_gates.py) refuses uncommitted work, runs `scripts/run-gates.sh` on the tip in a worktree of its own, and creates the reviewer worktree at `<path>`. It prints the root, the base and the tip. Its `--help` text describes each check.
-3. Resolve each failure with a new commit, and prepare again.
-4. Run required mutation evidence with `mutate.py --repo <path>` against the prepared reviewer worktree so its candidate digest matches the exact tip.
-5. Note the processes that you own, if any are relevant, and record the gate and hash-matched mutation results in the [working record](#evidence-retention).
+1. If the candidate changes a rule in a governance file, obtain the review that [Governance Files](../../../WORKFLOW.md#governance-files) requires before you commit.
+2. Commit the candidate on a work branch. Close each task in it under the [task rules](../../../tasks/README.md#close-a-task), naming the invariants that need mutation evidence and omitting the final review and evidence sections until landing. You MAY squash its commits now, before the first preparation.
+3. Run `worktree_gates.py prepare <path>` from the source checkout, with a new path outside the repository. [worktree_gates.py](references/worktree_gates.py) refuses uncommitted work, runs `scripts/run-gates.sh` on the tip in a worktree of its own, and creates the reviewer worktree at `<path>`. It prints the root, the base and the tip. Its `--help` text describes each check.
+4. Resolve each failure with a new commit, and prepare again.
+5. Run the required mutation evidence with the [scratch runner](references/scratch-testing.md#the-scratch-runner) against the prepared reviewer worktree, such as `mutate.py --repo <path>`, so that the evidence identifies the exact tip.
+6. Note the processes that you own, if any are relevant, and record the gate and hash-matched mutation results in the [working record](#evidence-retention).
 
 For a follow-up, add `--previous <earlier path>`, the reviewer worktree of the previous assessment. The preparation refuses a worktree that no review finished, a tip that is not a strict ancestor of the new tip, and a base that differs from the previous base. The new worktree's record holds the previous tip.
 
@@ -77,11 +78,11 @@ These rules protect the reviewer's independence:
 - Anything that needs writable state runs in a scratch copy. This includes tests, mutants and the application.
 - The check after the review detects the changes that Git shows when it runs. It is not a security boundary.
 
-**Scratch runs.** Every scratch run MUST go through [mutate.py](references/mutate.py).
+**Scratch runs.** Every scratch run MUST go through the project's [scratch runner](references/scratch-testing.md#the-scratch-runner), or meet its contract by hand if the project has none for the language.
 
-- Read the [scratch-testing recipe](references/scratch-testing.md) before the first run.
-- If the tool cannot copy the candidate safely, return `Review blocked`.
-- A scratch run passes the reviewer worktree to `mutate.py` with `--repo`, so that the copy holds the tip.
+- Read the [scratch-testing recipe](references/scratch-testing.md) and the [guide](../../README.md#language-guides) of the tested language before the first run.
+- If the runner cannot copy the candidate safely, return `Review blocked`.
+- A scratch run copies the reviewer worktree, so that the copy holds the tip.
 - The reviewer never prepares, starts, finishes, removes or lands anything, because each of these changes the repository's Git metadata.
 - A scratch copy does not isolate settings, services or host data. The safety rules of [AGENTS.md](../../../AGENTS.md) and the scratch-copy safety rules of the [review profile](../../review-profile.md) apply to every scratch run.
 
@@ -116,12 +117,12 @@ Judge the likelihood against the project's ordinary use:
 Verify safely and within bounds:
 
 - Rely on the supplied passing gates for the tip. Do not repeat the full suite without a specific concern.
-- If you need a focused test, run it with `mutate.py --tests`.
+- If you need a focused test, run it in a scratch copy, such as with `mutate.py --tests`.
 - Apply the [mutation requirements](../../../WORKFLOW.md#tests) of WORKFLOW.md, also for removed or weakened coverage.
 - Check the supplied evidence independently, as [Evidence Retention](#evidence-retention) describes.
 - If required evidence is missing, produce it in a scratch run or return `Review blocked`.
 - If the protection of a property is doubtful, request more mutants.
-- `KILLED` is the mechanical result of `mutate.py`. Accept a kill as evidence only after its failure detail shows a relevant behavioral failure. Collection, syntax, import, build, lint, environment and provenance failures are not kills.
+- A kill that a runner reports is a mechanical result. Accept a kill as evidence only after its failure detail shows a relevant behavioral failure. Collection, syntax, import, build, lint, environment and provenance failures are not kills.
 
 Then finish:
 
@@ -223,7 +224,7 @@ The main agent appends the result of `finish`, and the validation and dispositio
 **Closure.** The [task rules](../../../tasks/README.md#maintaining-tasks) own the completion record.
 
 - Preserve the exact mutants, the identities of the candidate and the tests, the commands, the provenance and the relevant failure excerpts.
-- For each accepted kill, the completion record holds the replacement, the failing test and the failure excerpt: the `mutant:`, `FAILED` and `BEHAVIORAL` lines of its evidence file. Give the candidate digest and the command once for each run. A reader on another machine can then trace each kill to the failure that caught it.
+- For each accepted kill, the completion record holds the replacement, the failing test and the failure excerpt: the `mutant:`, `FAILED` and `BEHAVIORAL` lines of a `mutate.py` evidence file, or their equivalent. Give the candidate digest or the tip, and the command, once for each run. A reader on another machine can then trace each kill to the failure that caught it.
 - A count of kills, or a `KILLED` mark alone, is not accepted evidence.
 - Full passing logs and repeated tracebacks are optional. Keep raw output only if it explains a finding.
 - Never retain secrets, ignored content, host data or copies of external resources.

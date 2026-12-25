@@ -7,7 +7,7 @@ description: Conduct a whole-repository review before a release or milestone, su
 
 Use this skill for a whole-repository assessment of `HEAD`, such as before a release or after a major milestone. For a single branch or task candidate, use the [adversarial review skill](../adversarial-review/SKILL.md) instead.
 
-The review is read-only on the repository. Run any probe or experiment that needs writable state through [mutate.py](../adversarial-review/references/mutate.py) in an isolated scratch copy, under the safety rules of [AGENTS.md](../../../AGENTS.md) and the [review profile](../../review-profile.md).
+The review is read-only on the repository. Run any probe or experiment that needs writable state in an isolated scratch copy, with the [scratch runner](../adversarial-review/references/scratch-testing.md#the-scratch-runner), under the safety rules of [AGENTS.md](../../../AGENTS.md) and the [review profile](../../review-profile.md).
 
 ## Single vs multiple reviewers
 
@@ -45,7 +45,7 @@ Then sweep the repository with these open questions. They set the minimum covera
 
 ### 3. Verify and classify
 
-- Run targeted scratch probes through [mutate.py](../adversarial-review/references/mutate.py) to falsify suspected defects rather than guessing.
+- Run targeted scratch probes to falsify suspected defects rather than guessing.
 - Keep concrete **Findings** (current defects and risks) separate from **Strategic proposals** (assumption changes, simplifications and ergonomic rewrites).
 - Classify each finding using the [adversarial review severity rules](../adversarial-review/SKILL.md#3-investigate-and-report-reviewer) and the project's risk appetite in the [review profile](../../review-profile.md).
 - A proposal from a lens, such as a simpler design or a faster workflow, follows the same rules. It is Blocking only if current behavior meets the Blocking rule.

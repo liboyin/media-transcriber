@@ -22,6 +22,7 @@ Each document owns one subject:
 - **[Grouped task execution skill](.agents/skills/grouped-task-execution/SKILL.md):** the recommended workflow for a group of related tasks, unless the user chooses another.
 - **[Project review skill](.agents/skills/project-review/SKILL.md):** how a periodic or pre-release whole-repository review runs.
 - **[.agents/README.md](.agents/README.md):** the shared tools, the shared scripts and their configuration.
+- **[Language guides](.agents/README.md#language-guides):** the setup, the gates, the coverage and the mutation testing of each language. Before that work, read the guide of each language that the project lists, and no other.
 
 AGENTS.md MAY name further documents and their subjects.
 
@@ -110,9 +111,9 @@ These rules settle conflicts between documents:
 
 # Governance Files
 
-The governance files are AGENTS.md, this file, [DESIGN.md](DESIGN.md), [STYLE.md](STYLE.md), [.agents/README.md](.agents/README.md), [tasks/README.md](tasks/README.md), [tests/README.md](tests/README.md), the [review profile](.agents/review-profile.md) and the Markdown files under `.agents/skills/`.
+The governance files are AGENTS.md, this file, [DESIGN.md](DESIGN.md), [STYLE.md](STYLE.md), [.agents/README.md](.agents/README.md), [tasks/README.md](tasks/README.md), [tests/README.md](tests/README.md), the [review profile](.agents/review-profile.md), the Markdown files under `.agents/skills/` and the [language guides](.agents/README.md#language-guides).
 
-- The user MUST review every rule-changing governance edit before an agent commits it. Complete the rest of the independent work and draft the edit in the working tree so checks run. Before committing, show each governance file's diff with a clear note summarizing what changed in each file.
+- The user MUST review every rule-changing governance edit before an agent commits it. Approval of a goal, a finding, a proposal or a task is not this review. The user reviews the diff itself, even if the decision behind it is settled. Complete the rest of the independent work and draft the edit in the working tree so checks run. Before committing, show each governance file's diff with a clear note summarizing what changed in each file.
 - Purely mechanical updates to tool paths, commands or flags implied by a user-approved change need no separate governance pause.
 - A synced file that `sync.py` installs unchanged from a release needs no diff review in the project, because the release's own review covered it. Name the tag and its changelog section, and run `sync.py --check`.
 - A project's first install still needs the review of the lines that it removes from the project's old copies, because those lines can hold project rules.
@@ -165,8 +166,10 @@ The governance files are AGENTS.md, this file, [DESIGN.md](DESIGN.md), [STYLE.md
 
 **Coverage.**
 
-- `.agents/tools/check_coverage.py` owns the coverage policy, unless AGENTS.md names another gate.
-- Statement coverage and branch coverage MUST each reach the threshold, for every measured file and for the project.
+- The guide of each language names its metrics and its coverage gate.
+- Each metric MUST reach 90%, for every measured file and for the project. A project MAY override either threshold or its scope, and AGENTS.md records the override and its reason.
+- In a project with several languages, the code of each language MUST pass on its own.
+- A coverage gate MUST fail if it leaves a source file unmeasured, unless the project excludes that file with a reason.
 - Plan a change to the policy as a task.
 
 # Validation and Review
@@ -185,13 +188,13 @@ The governance files are AGENTS.md, this file, [DESIGN.md](DESIGN.md), [STYLE.md
 - `scripts/run-gates.sh` is the one gate command. CI, the main agent and the review procedure run it and nothing else.
 - The script is the one list of the gates. AGENTS.md names only what the project adds to the default script or changes in it.
 - A project keeps its scripts in `scripts/`, such as the gate command and the synced `scripts/update-dependencies.sh`. [.agents/README.md](.agents/README.md#project-scripts) describes the layout.
-- A project that installs a release MUST run `.agents/tools/sync.py --check` in it. [.agents/README.md](.agents/README.md#run-gatessh) gives the default script of a Python project.
+- A project that installs a release MUST run `.agents/tools/sync.py --check` in it. [.agents/README.md](.agents/README.md#run-gatessh) gives the default script.
 - A configuration-only change needs the gates too.
 - Resolve new warnings, and explain each accepted tooling warning.
 
 **Review.**
 
-- Every non-trivial change MUST pass the [review procedure](.agents/skills/adversarial-review/SKILL.md#procedure) before it reaches the main branch.
+- Every non-trivial change MUST pass the [review procedure](.agents/skills/adversarial-review/SKILL.md#procedure) before it reaches the main branch. The only exception is an exempt version change, described below.
 - The reviewer owns the classification and the verdict. The main agent owns the investigation, the fixes and the dispositions.
 - Bring a change to the main branch only when no Blocking finding remains and every finding has a disposition.
 - The candidate is the range of commits on a work branch from a base to a tip. The review assesses that range in a fresh worktree of the tip. Do not merge or push the branch until the review passes.
@@ -208,6 +211,12 @@ The governance files are AGENTS.md, this file, [DESIGN.md](DESIGN.md), [STYLE.md
 - Instead, verify the claims, the references and the diff, and report what you checked.
 - For a governance edit, check that it preserves the accepted safeguards and authorization boundaries. The edit also needs the user's review under [Governance Files](#governance-files).
 - Documentation that a tool consumes as executable input or configuration is not exempt.
+
+**Version changes.** A change that only sets the project's own version is exempt from the formal review. It still MUST pass the gates and leave a completion record.
+
+- The exemption applies only if a tool of the project, such as its packaging script, compares the built version with the declared one and fails on a difference. The record names that tool.
+- The change holds only the declared version, the files that a tool generates from it, the completion record and the task's line in TODO. With any other edit, such as a changelog entry, the whole change needs the review.
+- Run the gates before the commit, and state their result and the exemption in the record. One commit then holds the change, without a reviewer worktree or an evidence commit.
 
 **Documentation check.** Every change that touches a Markdown file MUST pass `.agents/tools/check_docs.py` before the commit. `scripts/run-gates.sh` runs it too, and projects with `changed_lines_only` can pass `--base COMMIT` to verify committed ranges. [.agents/README.md](.agents/README.md#check_docspy) describes the check.
 

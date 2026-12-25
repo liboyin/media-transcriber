@@ -7,6 +7,10 @@ Each problem names its rule and its fix. A project skips a rule only through the
 
     {"conformance": {"skip": {"todo-sections": "This project keeps its tasks in an issue tracker."}}}
 
+The top-level ``languages`` list of the same file names the project's languages, such as ``["python", "typescript"]``.
+Without it, the project counts as Python. ``.agents/languages/`` holds a guide for each language. A top-level key
+that no tool reads is a problem too, because a misspelled key would leave its setting at the default.
+
 The rules read only the files that they name, and run no Git command. A file that is a symlink, or lies below
 one, counts as missing. Code in Markdown does not count. The gate script runs the sync check as its first
 command, after only the preamble of the default script. The
@@ -58,6 +62,13 @@ REFERENCE_FILES = ('AGENTS.md', 'README.md', '.dockerignore', 'Dockerfile')
 WORKFLOW_DIRECTORY = '.github/workflows'
 # The dev container's files, such as its creation hook, call scripts and set up tools too.
 DEVCONTAINER_DIRECTORY = '.devcontainer'
+# Every top-level key of the configuration that a tool reads or writes.
+CONFIG_KEYS = ('check_docs', 'conformance', 'dispatch', 'languages', 'package', 'sync', 'worktree_gates')
+# The languages that a project can list, each with a guide in .agents/languages/.
+LANGUAGES = ('python', 'swift', 'typescript')
+DEFAULT_LANGUAGES = ('python',)
+# A retired path that is a current one in a project of the named language, whose own coverage gate has that name.
+CURRENT_IN = {'check-coverage.sh': 'swift'}
 # Each retired path, the pattern that finds a mention of it, and where it lives now.
 RETIRED_PATHS = (
     ('run-gates.sh at the root', re.compile(r'(?<![\w./-])(?:\./)?run-gates\.sh'), GATE_SCRIPT),
@@ -178,8 +189,28 @@ def _is_environment_file(name: str) -> bool:
     return name.startswith('.env.') or name.endswith('.env')
 
 
+def languages(config: dict[str, object]) -> tuple[tuple[str, ...], list[str]]:
+    """Return the project's languages, and a problem if the configured list is invalid.
+
+    An invalid list counts as the default, so it relaxes no rule.
+    """
+    value = config.get('languages', list(DEFAULT_LANGUAGES))
+    if isinstance(value, list) and value and all(value.count(item) == 1 and item in LANGUAGES for item in value):
+        return tuple(value), []
+    return DEFAULT_LANGUAGES, [f'agent-workflow.json: languages must list one or more of {", ".join(LANGUAGES)}, each '
+                               'once']
+
+
+def unknown_keys(config: dict[str, object]) -> list[str]:
+    """Return a problem for each top-level key that no tool reads, such as a misspelled one."""
+    return [f'agent-workflow.json: unknown key {key!r}; the keys are {", ".join(CONFIG_KEYS)}'
+            for key in sorted(set(config) - set(CONFIG_KEYS))]
+
+
 def retired_paths(project: Path, config: dict[str, object]) -> list[str]:
     """Report each mention of a retired path in the files that name commands and paths."""
+    used, _ = languages(config)
+    retired = [entry for entry in RETIRED_PATHS if CURRENT_IN.get(entry[0]) not in used]
     names = list(REFERENCE_FILES)
     names += _directory_files(project, WORKFLOW_DIRECTORY, ('.yml', '.yaml'))
     names += _directory_files(project, DEVCONTAINER_DIRECTORY, None)
@@ -189,7 +220,7 @@ def retired_paths(project: Path, config: dict[str, object]) -> list[str]:
         if text is None:
             continue
         for number, line in enumerate(text.splitlines(), 1):
-            for what, pattern, now in RETIRED_PATHS:
+            for what, pattern, now in retired:
                 if pattern.search(line):
                     problems.append(f'{name}:{number} names {what}; it is {now} now')
     return problems
@@ -225,8 +256,9 @@ def skipped(config: dict[str, object]) -> tuple[dict[str, str], list[str]]:
 
 
 def check(project: Path, config: dict[str, object]) -> list[str]:
-    """Return a problem for each rule that the project fails, each prefixed with the rule's name."""
+    """Return a problem for each invalid setting, and for each rule that the project fails, with the rule's name."""
     skip, problems = skipped(config)
+    problems += languages(config)[1] + unknown_keys(config)
     for name, rule in RULES.items():
         if name not in skip:
             problems += [f'{name}: {problem}' for problem in rule(project, config)]

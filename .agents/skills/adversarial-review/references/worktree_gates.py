@@ -348,15 +348,18 @@ def prepare(repo: Path, worktree: Path, base: str | None, previous: Path | None 
         previous: For a follow-up, the reviewer worktree of the previous assessment, or None.
 
     Raises:
-        ValueError: If ``worktree`` lies inside or contains ``repo``, the source checkout is dirty outside its
-            declared local paths, the range is unusable, the previous worktree was not reviewed or its tip is no
-            strict ancestor of the tip, or the gate worktree is not contained.
+        ValueError: If ``worktree`` lies inside or contains ``repo`` or is occupied, the source checkout is
+            dirty outside its declared local paths, the range is unusable, the previous worktree was not reviewed or
+            its tip is no strict ancestor of the tip, or the gate worktree is not contained.
         Changed: If the gates changed their worktree, or the previous worktree changed after its preparation.
     """
     repo = Path(_toplevel(repo)).resolve()
     resolved_worktree = worktree.resolve()
     if resolved_worktree.is_relative_to(repo) or repo.is_relative_to(resolved_worktree):
         raise ValueError(f'reviewer worktree {worktree} must lie outside the repository {repo}')
+    # Git refuses such a path too, but only after the gates ran. It accepts an empty directory.
+    if worktree.exists() and not (worktree.is_dir() and not any(worktree.iterdir())):
+        raise ValueError(f'{worktree} already exists; name a new path for the reviewer worktree')
     local_only = load_local_only(repo)
     dirty = dirty_paths(repo)
     forgotten = [name for name in dirty if not _is_local(name, local_only)]

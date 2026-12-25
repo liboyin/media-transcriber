@@ -21,8 +21,8 @@ Use this template for the working record of a [review](../SKILL.md#procedure). [
 Fill this section if mutation evidence was required or performed.
 
 - Name the primary producer, and list what the reviewer added.
-- Link the mutants file and the evidence file that `mutate.py` wrote, and record the command that ran it. The evidence file identifies the candidate, each mutant, its tests, the provenance and the failure.
-- Record which `KILLED` results you accepted after reading their failure detail, and which you rejected and why.
+- Link the mutants and the evidence of the scratch runner, and record the command that ran it. The evidence identifies the candidate, each mutant, its tests, the provenance and the failure.
+- Record which kills you accepted after reading their failure detail, and which you rejected and why.
 - For removed or weakened coverage, name the retained test that still rejects the broken behavior.
 - If the candidate, a test or a probe changed, state which evidence the change invalidates and why the other cases still apply.
 - The reviewer adds the reason for each rerun or added case.

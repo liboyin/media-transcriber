@@ -29,7 +29,8 @@ Grouping does not expand authorization, and it does not settle an unresolved mat
 2. Check the integrated work against the accepted boundaries, contracts, decisions, documentation and conventions, and record each deviation from step 1.
 3. Confirm the commit boundaries. [Review Scope](../adversarial-review/SKILL.md#review-scope) says when tasks may share one review.
 4. Verify the done criteria of each task, and close each one in the candidate under the [task rules](../../../tasks/README.md#close-a-task), omitting the final verdict and evidence sections until landing.
-5. Commit the candidate on a work branch, prepare it for review, and run hash-matched mutation evidence against the prepared reviewer worktree.
+5. If the candidate changes a rule in a governance file, obtain the review that [Governance Files](../../../WORKFLOW.md#governance-files) requires before you commit.
+6. Commit the candidate on a work branch, prepare it for review, and run hash-matched mutation evidence against the prepared reviewer worktree.
 
 These rules also apply:
 

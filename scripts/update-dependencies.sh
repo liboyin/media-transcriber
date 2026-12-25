@@ -1,7 +1,7 @@
 #! /bin/bash
 # Refresh uv.lock deliberately and apply it to the project's venv. This is the only routine way the
-# lock changes: rebuilding an environment never rewrites it (.agents/README.md, "Updating
-# dependencies").
+# lock changes: rebuilding an environment never rewrites it (.agents/languages/python.md,
+# "Updating dependencies").
 #
 # Usage: scripts/update-dependencies.sh [package...]
 #   With no packages, every locked package moves to the newest version pyproject.toml allows.
@@ -13,8 +13,8 @@
 #
 # Runs from the repository root wherever it is invoked from. It selects no index: uv's own settings,
 # such as UV_DEFAULT_INDEX, uv.toml or [tool.uv] in pyproject.toml, choose where the lock resolves.
-# A lock resolved through a mirror records the mirror's URLs (.agents/README.md, "Updating
-# dependencies").
+# A lock resolved through a mirror records the mirror's URLs (.agents/languages/python.md,
+# "Updating dependencies").
 #
 # This file is synced from agent-workflow-common. Change it there.
 set -euo pipefail
