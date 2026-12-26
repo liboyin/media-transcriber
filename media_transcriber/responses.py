@@ -46,6 +46,7 @@ class JobResponse(_Response):
     """One submission (DESIGN 5.7)."""
 
     id: str
+    submission_id: str | None = Field(description='The label that the caller gave the job, in lowercase.')
     path: str = Field(description='The media path relative to the staging root.')
     language: str = Field(description='The BCP 47 tag that the request stated.')
     engine_language: str = Field(description="The code that the profile's engine received.")

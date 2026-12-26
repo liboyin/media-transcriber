@@ -29,7 +29,7 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_INTERRUPTIONS = 3
 """Recovery fails a job at its third interruption instead of requeueing it, so that a job that ends
 the process every time cannot block the queue in a restart loop (DESIGN 5.9)."""
@@ -152,6 +152,7 @@ _SCHEMA = """
 CREATE TABLE jobs (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
+    submission_id TEXT,
     path TEXT NOT NULL,
     language TEXT NOT NULL,
     engine_language TEXT NOT NULL,
@@ -340,6 +341,7 @@ class Store:
 
     def submit(
         self, *, path: str, language: str, engine_language: str, profile: str, retention_seconds: float,
+        submission_id: str | None = None,
     ) -> Record:
         """Create a queued job and return its representation, first deleting expired jobs.
 
@@ -353,6 +355,7 @@ class Store:
             engine_language: The code that the profile's engine receives for it.
             profile: The name of the profile to run.
             retention_seconds: How long a finished job stays readable.
+            submission_id: The caller's label for the job. It is stored and shown, and never compared (M37).
 
         Returns:
             The new job.
@@ -362,9 +365,10 @@ class Store:
             connection.execute('DELETE FROM jobs WHERE finished_at <= ?', (now - retention_seconds,))
             job_id = uuid.uuid4().hex
             connection.execute(
-                'INSERT INTO jobs (id, path, language, engine_language, profile, state, created_at, updated_at)'
-                ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                (job_id, path, language, engine_language, profile, JobState.QUEUED, now, now),
+                'INSERT INTO jobs'
+                ' (id, submission_id, path, language, engine_language, profile, state, created_at, updated_at)'
+                ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (job_id, submission_id, path, language, engine_language, profile, JobState.QUEUED, now, now),
             )
             row = connection.execute('SELECT * FROM jobs WHERE id = ?', (job_id,)).fetchone()
             return _job_record(row, None)
@@ -541,6 +545,7 @@ def _job_record(row: sqlite3.Row, failure: sqlite3.Row | None) -> Record:
     """Build a job's representation, with its uncleared failure or None (DESIGN 5.7)."""
     return {
         'id': row['id'],
+        'submission_id': row['submission_id'],
         'path': row['path'],
         'language': row['language'],
         'engine_language': row['engine_language'],

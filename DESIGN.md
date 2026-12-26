@@ -84,6 +84,7 @@ Benchmark workflow:
 - `path` (required): the media file's path relative to the staging root.
 - `language` (required): the source language as a BCP 47 tag (5.4).
 - `profile` (optional): the name of one of the deployment's profiles. If it is absent, the deployment's default profile applies.
+- `submission_id` (optional): a UUID that the caller chooses. The service stores it, shows it on the job in its canonical lowercase form, and compares it with nothing. A caller that got no answer can find its job by it in `GET /jobs` (M37).
 
 A valid submission returns 202 with the job's initial representation and identifier. The API validates syntactically only and MUST NOT touch the staging share, as in the collector's C25: a stalled SMB share must not stall the API. A path that is absolute, contains `..` or a hidden component, has the `.srt` suffix in any case (M26), or is empty returns 422. An unknown profile, or a language that the profile does not support, returns 422. Every valid submission creates a new job. Submitting the same file again is harmless, because the later job finds the published SRT `existing`.
 
@@ -426,15 +427,15 @@ Decisions made by the user from the [2026-12-10 project review](project-reviews.
 | M31 | Refines 5.11: `/health` checks database writability on a dedicated short-timeout connection serialized against concurrent stacking rather than on the API's request executor thread, so write-lock contention cannot stall read endpoints or hang graceful shutdown. This affects [T21](tasks/closed/T21.md). |
 | M32 | Refines 5.6 and 7.6: `segments_to_srt` normalizes `\r\n` and `\r` to `\n`, drops empty interior lines, and skips segments whose stripped text is empty. `python3 -m media_transcriber` parses CLI arguments (`--help` and an optional `serve` subcommand defaulting to `serve`, beside `benchmark` and `compare` in [T9](tasks/open/T9.md)) and exits with status 2 and a clean message on `SettingsError`. This affects [T19](tasks/closed/T19.md), [T9](tasks/open/T9.md), [T10](tasks/open/T10.md) and [T11](tasks/open/T11.md). |
 
-Decisions made by the user on 2026-12-26, for the `youtube-whisperer` coordinator and after its design review. None is implemented yet, and each one names its task:
+Decisions made by the user on 2026-12-26, for the `youtube-whisperer` coordinator and after its design review. Each one names its task. Only M37 is implemented:
 
 | ID | Decision |
 |---|---|
 | M33 | Azure Speech is added now, as an engine in its own CPU deployment (ends M6's postponement, and extends M16). To name the Azure deployment is an explicit choice of Azure, so a job there needs no profile. Azure is still never a fallback, and the benchmark does not run it. The requirements of M22, M24 and M27 for weights and revisions apply to the Whisper engines only. An Azure job whose audio may have been sent is never requeued, which limits 5.9. [T27](tasks/open/T27.md). |
-| M34 | **Superseded by M37.** A caller MAY give a submission ID with a job. A second submission with the same ID and the same content returns the original job, and different content is refused. The coordinator uses it when an answer is lost, because a second job could bill Azure twice. This changes 5.1 for such jobs only. [T28](tasks/open/T28.md). |
+| M34 | **Superseded by M37.** A caller MAY give a submission ID with a job. A second submission with the same ID and the same content returns the original job, and different content is refused. The coordinator uses it when an answer is lost, because a second job could bill Azure twice. This changes 5.1 for such jobs only. [T28](tasks/closed/T28.md). |
 | M35 | A transcription without text fails and publishes nothing, because an empty SRT looks like finished work. This changes 5.5. [T29](tasks/open/T29.md). |
 | M36 | The rejected phrases of 5.5 step 7 apply to the Whisper engines only. They are hallucinations of Whisper, and a match would discard an Azure transcript that is already paid for. [T27](tasks/open/T27.md). |
-| M37 | A submission MAY carry a submission ID, which the service stores and shows on the job. It is a label and changes nothing else. After a lost answer, the coordinator finds its job by this ID and never sends it again. A repeat that returns the original job was dropped, because it is safe only while the job is retained. [T28](tasks/open/T28.md). |
+| M37 | A submission MAY carry a submission ID, which the service stores and shows on the job. It is a label and changes nothing else. After a lost answer, the coordinator finds its job by this ID and never sends it again. A repeat that returns the original job was dropped, because it is safe only while the job is retained. [T28](tasks/closed/T28.md). |
 | M38 | The engine name of Azure Speech is `azure-speech`. The coordinator checks it through `/health`. [T27](tasks/open/T27.md). |
 
 ## 14. Open questions

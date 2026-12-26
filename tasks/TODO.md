@@ -10,7 +10,7 @@ This file holds the recommended order, the constraints that several tasks share,
 
 The tasks below combine the remaining initial backlog from [T1](closed/T1.md) with the findings and proposals of the [2026-12-25 project review](../project-reviews.md#2026-12-25--whole-repository-review-290ed66).
 
-1. [T28](open/T28.md), then [T29](open/T29.md): submission IDs and empty transcriptions, for the `youtube-whisperer` coordinator.
+1. [T29](open/T29.md): empty transcriptions, for the `youtube-whisperer` coordinator. It follows [T28](closed/T28.md) (submission IDs), which is done.
 2. [T27](open/T27.md): the Azure Speech engine and its CPU deployment.
 3. [T11](open/T11.md): the Mac deployment with launchd. It follows the schema changes of T27 and T28.
 4. [T9](open/T9.md): the benchmark and comparison subcommands. The coordinator does not need them.
@@ -33,7 +33,6 @@ A host check needs a Docker daemon, a real accelerator or real host data, and ru
 - [T11](open/T11.md) — Medium. Mac deployment with launchd.
 - [T26](open/T26.md) — Low, deferred until after T9. Reusable host-only contract-test smoke script.
 - [T27](open/T27.md) — Medium. Azure Speech engine and its CPU deployment.
-- [T28](open/T28.md) — High. Submission IDs.
 - [T29](open/T29.md) — Medium. Fail a transcription without text.
 
 ## Deferred findings

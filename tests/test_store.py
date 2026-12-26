@@ -138,7 +138,8 @@ def test_submit_returns_a_queued_job_with_its_request(store: testee.Store, clock
     """A new job carries its path, both language forms and its profile, and no outcome yet (DESIGN 5.4, 5.7)."""
     job = submit(store)
     assert job == {
-        'id': job['id'], 'path': 'a/video.mp4', 'language': 'zh-CN', 'engine_language': 'zh', 'profile': 'p',
+        'id': job['id'], 'submission_id': None, 'path': 'a/video.mp4', 'language': 'zh-CN', 'engine_language': 'zh',
+        'profile': 'p',
         'state': 'queued', 'phase': None, 'outcome': None, 'srt_path': None,
         'durations': {'queue_wait': None, 'model_load': None, 'decoding': None, 'transcription': None,
                       'publication': None},
@@ -146,6 +147,24 @@ def test_submit_returns_a_queued_job_with_its_request(store: testee.Store, clock
         'updated_at': '1970-01-12T13:46:40+00:00', 'failure': None,
     }
     assert store.get_job(str(job['id'])) == job
+
+
+def test_a_submission_id_is_a_label_that_survives_a_restart(db_path: Path, clock: Clock) -> None:
+    """The label stays with an interrupted job, and the same label twice makes two jobs (M37)."""
+    def submit_labelled(store: testee.Store) -> str:
+        return str(store.submit(
+            path='a/video.mp4', language='zh-CN', engine_language='zh', profile='p', retention_seconds=RETENTION,
+            submission_id='label',
+        )['id'])
+
+    with testee.Store(db_path, clock) as store:
+        first, second = submit_labelled(store), submit_labelled(store)
+        store.start_job(first)
+    with testee.Store(db_path, clock) as reopened:
+        reopened.recover()
+        assert [(job['id'], job['submission_id'], job['state']) for job in reopened.list_jobs()] == [
+            (first, 'label', 'queued'), (second, 'label', 'queued'),
+        ]
 
 
 def test_every_submission_creates_a_new_job(store: testee.Store) -> None:

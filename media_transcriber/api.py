@@ -16,6 +16,7 @@ import sqlite3
 import sys
 import threading
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -89,6 +90,10 @@ class _JobRequest(BaseModel):
     path: str = Field(description='The media file relative to the staging root, with `/` as the separator.')
     language: str = Field(description='The source language as a BCP 47 tag, such as `zh-CN` (DESIGN 5.4).')
     profile: str | None = Field(default=None, description="A profile's name. Absent means the default profile.")
+    submission_id: uuid.UUID | None = Field(default=None, description=(
+        'A label that the caller chooses, such as to find its job in `GET /jobs` after a lost answer. '
+        'The same label twice makes two jobs.'
+    ))
 
     @field_validator('path')
     @classmethod
@@ -382,7 +387,7 @@ def create_app(
     async def submit(body: _JobRequest, rt: service) -> Body:
         """Queue one media file for transcription and wake the worker (DESIGN 5.1).
 
-        422 for an invalid path or tag, an unknown profile, or a language that the profile's engine
+        422 for an invalid path, tag or submission ID, an unknown profile, or a language that the profile's engine
         does not support. The share is not touched, so a missing file fails the job later as `missing`.
         """
         profiles = rt.settings.profiles
@@ -398,6 +403,7 @@ def create_app(
                                 f'Profile {name!r} does not support the language {body.language!r}')
         job = await rt.db(lambda store: store.submit(
             path=body.path, language=body.language, engine_language=engine_language, profile=name,
+            submission_id=None if body.submission_id is None else str(body.submission_id),
             retention_seconds=rt.settings.job_retention,
         ))
         rt.worker.wake()

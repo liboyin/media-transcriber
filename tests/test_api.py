@@ -181,6 +181,21 @@ def test_submit_normalizes_the_path_and_runs_the_named_profile(api: Api) -> None
     assert (job['path'], job['profile'], job['engine_language']) == ('a/b/video.wav', 'q', 'zh')
 
 
+SUBMISSION_ID = '0c0f7b1e-6d0a-4f53-9a51-3f2f8f6c9d27'
+
+
+@pytest.mark.parametrize('sent', [SUBMISSION_ID, SUBMISSION_ID.upper(), SUBMISSION_ID.replace('-', '')])
+def test_a_submission_id_finds_the_job_in_its_canonical_form(api: Api, sent: str) -> None:
+    """Every representation of the job shows the caller's label, so a caller without the answer can find it (M37)."""
+    job = api.submit('one.wav', submission_id=sent)
+    assert job['submission_id'] == SUBMISSION_ID
+    assert api.job(job['id'])['submission_id'] == SUBMISSION_ID
+    other = api.submit('one.wav')
+    assert other['submission_id'] is None
+    listed = api.client.get('/jobs').json()['jobs']
+    assert [entry['id'] for entry in listed if entry['submission_id'] == SUBMISSION_ID] == [job['id']]
+
+
 @pytest.mark.parametrize('body', [
     pytest.param({'path': '', 'language': 'en'}, id='empty-path'),
     pytest.param({'path': '/abs/video.wav', 'language': 'en'}, id='absolute'),
@@ -193,6 +208,8 @@ def test_submit_normalizes_the_path_and_runs_the_named_profile(api: Api) -> None
     pytest.param({'path': 'video.wav', 'language': 'tlh'}, id='unsupported-language'),
     pytest.param({'path': 'video.wav', 'language': 'en', 'profile': 'nope'}, id='unknown-profile'),
     pytest.param({'path': 'video.wav', 'language': 'en', 'priority': 1}, id='extra-field'),
+    pytest.param({'path': 'video.wav', 'language': 'en', 'submission_id': 'job-1'}, id='malformed-submission-id'),
+    pytest.param({'path': 'video.wav', 'language': 'en', 'submission_id': ''}, id='empty-submission-id'),
     pytest.param({'path': 'video.wav'}, id='no-language'),
 ])
 def test_submit_refuses_an_invalid_request_without_creating_a_job(api: Api, body: dict[str, object]) -> None:
