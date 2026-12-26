@@ -266,7 +266,7 @@ All engines sit behind one adapter interface (M3, M5). An adapter loads a model 
 |---|---|---|
 | MLX Whisper | Apple silicon, native | First version. The Mac engine (M13) |
 | faster-whisper | CUDA in Docker | First version. The CUDA engine, configured as at the source revision: `float32`, sequential (M13) |
-| Azure Speech | Any, network | Planned, postponed (M6). Explicitly named profile only, never a fallback |
+| Azure Speech | CPU in Docker, network | Planned by [T27](tasks/open/T27.md) (M33). Never a fallback |
 | TensorRT-LLM, whisper.cpp | CUDA, both | Not chosen: too early to decide (M13). A later decision may add one as a benchmark candidate behind the same adapter interface |
 | WhisperKit | Apple | Out of scope: it is Swift and needs a process boundary |
 
@@ -358,7 +358,7 @@ For a video that needs transcription, the SRT appears in staging some time after
 | M3 | One Python codebase with one adapter per engine. It runs in Docker on CUDA and as a native macOS process on Apple silicon. Swift engines such as WhisperKit are out unless wrapped behind a process boundary later. |
 | M4 | ffmpeg decoding, the rejection policy, the `NEVER` preflight and atomic staged SRT publication carry over from `youtube-whisperer`. |
 | M5 | The benchmark is a re-runnable regression check at its core. Backend selection and machine comparison are uses of its stored results. It times the service's own engine adapters, so a candidate backend gets an adapter. Results from different machines are not presented as like-for-like hardware comparisons. |
-| M6 | Azure Speech stays as an engine a caller can choose by name, postponed past the first version. It is never an automatic fallback. |
+| M6 | Azure Speech stays as an engine a caller can choose by name, postponed past the first version. It is never an automatic fallback. M33 ends the postponement. |
 | M7 | The service reads media from, and writes the SRT to, the same SMB staging share the collector writes to. Requests use paths relative to the staging root, and each host mounts the share at its own path. The SRT is published beside its media. |
 | M8 | A marker file of the transcriber's own guards against an unmounted share. Each process runs one job at a time with one resident model. Each deployment configures its engine profiles and a default. A request names the source language. |
 | M9 | No re-transcription over an existing SRT: `NEVER` only, so no provenance sidecar is needed. |
@@ -378,7 +378,7 @@ Decisions on the open questions, made by the user later on 2026-11-17:
 |---|---|
 | M14 | Settles Q1 to Q3: the repository contains no benchmark recordings. The user keeps one English and one Chinese recording in the video library. The benchmark measures neither energy nor memory use, and no speed threshold is recorded. |
 | M15 | Settles Q5: the Apple deployment is the user's M2 Mac. The CUDA machine is not available yet, so the CUDA deployment and its host checks wait until it is. |
-| M16 | Settles Q6: no other engine is added for now. MLX Whisper and faster-whisper are the only engines (M13). |
+| M16 | Settles Q6: no other engine is added for now. MLX Whisper and faster-whisper are the only engines (M13). M33 adds Azure Speech. |
 
 Decision from the external review of revision `e6b4354`, applied at the user's request:
 
@@ -425,6 +425,15 @@ Decisions made by the user from the [2026-12-10 project review](project-reviews.
 | M30 | Refines 5.5, 5.7 and M25: when a job's profile model is already resident, the worker skips recording the `model` phase in the store and leaves `durations.model_load` null. Job stage durations come from `PipelineResult` (`decoding`, `model_load` when loaded, and `transcription` including rejection and serialization) plus timed `publication`. This affects [T21](tasks/closed/T21.md). |
 | M31 | Refines 5.11: `/health` checks database writability on a dedicated short-timeout connection serialized against concurrent stacking rather than on the API's request executor thread, so write-lock contention cannot stall read endpoints or hang graceful shutdown. This affects [T21](tasks/closed/T21.md). |
 | M32 | Refines 5.6 and 7.6: `segments_to_srt` normalizes `\r\n` and `\r` to `\n`, drops empty interior lines, and skips segments whose stripped text is empty. `python3 -m media_transcriber` parses CLI arguments (`--help` and an optional `serve` subcommand defaulting to `serve`, beside `benchmark` and `compare` in [T9](tasks/open/T9.md)) and exits with status 2 and a clean message on `SettingsError`. This affects [T19](tasks/closed/T19.md), [T9](tasks/open/T9.md), [T10](tasks/open/T10.md) and [T11](tasks/open/T11.md). |
+
+Decisions made by the user on 2026-12-26, for the `youtube-whisperer` coordinator and after its design review. None is implemented yet, and each one names its task:
+
+| ID | Decision |
+|---|---|
+| M33 | Azure Speech is added now, as an engine in its own CPU deployment (ends M6's postponement, and extends M16). To name the Azure deployment is an explicit choice of Azure, so a job there needs no profile. Azure is still never a fallback, and the benchmark does not run it. The requirements of M22, M24 and M27 for weights and revisions apply to the Whisper engines only. An Azure job whose audio may have been sent is never requeued, which limits 5.9. [T27](tasks/open/T27.md). |
+| M34 | A caller MAY give a submission ID with a job. A second submission with the same ID and the same content returns the original job, and different content is refused. The coordinator uses it when an answer is lost, because a second job could bill Azure twice. This changes 5.1 for such jobs only. [T28](tasks/open/T28.md). |
+| M35 | A transcription without text fails and publishes nothing, because an empty SRT looks like finished work. This changes 5.5. [T29](tasks/open/T29.md). |
+| M36 | The rejected phrases of 5.5 step 7 apply to the Whisper engines only. They are hallucinations of Whisper, and a match would discard an Azure transcript that is already paid for. [T27](tasks/open/T27.md). |
 
 ## 14. Open questions
 
