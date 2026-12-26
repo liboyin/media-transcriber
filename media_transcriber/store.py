@@ -72,6 +72,7 @@ class Category(StrEnum):
     MISSING = 'missing'
     DECODING = 'decoding'
     REJECTED = 'rejected'
+    EMPTY = 'empty'
     MODEL = 'model'
     FILESYSTEM = 'filesystem'
     INTERNAL = 'internal'

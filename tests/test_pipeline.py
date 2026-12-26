@@ -106,6 +106,13 @@ def test_run_pipeline_rejects_the_run_before_serializing(
     assert serialized == []
 
 
+@pytest.mark.parametrize('segments', [[], [Segment(0, 1, ' '), Segment(1, 2, '\r\n\t')]], ids=['none', 'whitespace'])
+def test_run_pipeline_refuses_a_transcription_without_text(decoding: FakeDecoding, segments: list[Segment]) -> None:
+    """An engine that heard nothing gives an error instead of an empty SRT (M35)."""
+    with pytest.raises(testee.NoSpeechError, match='^no speech found$'):
+        testee.run_pipeline(Path('media.mp4'), lambda: FakeModel(segments), 'en')
+
+
 def test_run_pipeline_propagates_an_engine_failure(decoding: FakeDecoding) -> None:
     """An error raised while the lazy segments are produced propagates unchanged."""
     model = FakeModel(SEGMENTS, error=MemoryError('device out of memory'))

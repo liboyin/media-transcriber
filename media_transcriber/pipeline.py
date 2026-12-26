@@ -17,7 +17,15 @@ from media_transcriber.engine import TranscriptionModel
 from media_transcriber.rejection import reject_bad_segments
 from media_transcriber.srt import segments_to_srt
 
-__all__ = ['PipelineResult', 'run_pipeline']
+__all__ = ['NoSpeechError', 'PipelineResult', 'run_pipeline']
+
+
+class NoSpeechError(RuntimeError):
+    """The engine produced no text, so there is nothing to publish (M35)."""
+
+    def __init__(self) -> None:
+        """Give the one message that every caller shows."""
+        super().__init__('no speech found')
 
 
 @dataclass(frozen=True)
@@ -78,6 +86,7 @@ def run_pipeline(
         DecodingError: If ffmpeg fails.
         EmptyAudioError: If the media file decodes to no samples. No model work has started.
         RejectedTranscriptionError: If a segment contains a rejected substring.
+        NoSpeechError: If no segment holds any text. An empty SRT would look like finished work (M35).
         Exception: Whatever `checkpoint`, `load_model` or the model raises, unchanged.
     """
     started = clock()
@@ -89,6 +98,8 @@ def run_pipeline(
     transcribed = clock()
     srt_text = segments_to_srt(segments)
     serialized = clock()
+    if not srt_text:
+        raise NoSpeechError
     return PipelineResult(
         srt_text=srt_text,
         segment_count=len(segments),

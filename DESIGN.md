@@ -119,7 +119,7 @@ The worker processes one job at a time (M8). For each job it:
 5. Loads the profile's model if it is not resident.
 6. Transcribes the waveform, consuming every lazy segment before staging, as at the source revision.
 7. Applies the rejection policy: if any segment contains a known bad phrase, the whole run is rejected and no SRT is written. The policy comes from `rejection_policy.py` and applies to every engine.
-8. Serializes the segments to SRT and publishes the file (5.6).
+8. Serializes the segments to SRT and publishes the file (5.6). If no text is left, the job fails and no SRT is written (M35).
 
 The engine adapter returns timed segments in an engine-neutral form. SRT is an export of those segments, not the engine's output format.
 
@@ -155,7 +155,7 @@ These follow the collector's sections 5.8 to 5.10 (assumption A2):
 - A caller follows a job by reading `GET /jobs/{id}` at its own interval. There is no long polling and no push channel.
 - A job stays readable while it is `queued` or `running`, and for a retention period after it ends, assumed 7 days. The submission transaction deletes expired jobs.
 - A failure records the job, the path, the profile, the phase (`staging`, `model`, `decoding`, `transcription`, `rejection` or `publication`), a category and the raw message.
-- Categories are `missing` (the media file is gone), `decoding`, `rejected`, `model` (loading failed or the device is unavailable), `filesystem` and `internal`.
+- Categories are `missing` (the media file is gone), `decoding`, `rejected`, `empty` (no speech found), `model` (loading failed or the device is unavailable), `filesystem` and `internal`.
 - A failure stays until the user clears it, or until a later job for the same path ends `done`.
 
 ### 5.9 Restart recovery
@@ -427,13 +427,13 @@ Decisions made by the user from the [2026-12-10 project review](project-reviews.
 | M31 | Refines 5.11: `/health` checks database writability on a dedicated short-timeout connection serialized against concurrent stacking rather than on the API's request executor thread, so write-lock contention cannot stall read endpoints or hang graceful shutdown. This affects [T21](tasks/closed/T21.md). |
 | M32 | Refines 5.6 and 7.6: `segments_to_srt` normalizes `\r\n` and `\r` to `\n`, drops empty interior lines, and skips segments whose stripped text is empty. `python3 -m media_transcriber` parses CLI arguments (`--help` and an optional `serve` subcommand defaulting to `serve`, beside `benchmark` and `compare` in [T9](tasks/open/T9.md)) and exits with status 2 and a clean message on `SettingsError`. This affects [T19](tasks/closed/T19.md), [T9](tasks/open/T9.md), [T10](tasks/open/T10.md) and [T11](tasks/open/T11.md). |
 
-Decisions made by the user on 2026-12-26, for the `youtube-whisperer` coordinator and after its design review. Each one names its task. Only M37 is implemented:
+Decisions made by the user on 2026-12-26, for the `youtube-whisperer` coordinator and after its design review. Each one names its task. M35 and M37 are implemented:
 
 | ID | Decision |
 |---|---|
 | M33 | Azure Speech is added now, as an engine in its own CPU deployment (ends M6's postponement, and extends M16). To name the Azure deployment is an explicit choice of Azure, so a job there needs no profile. Azure is still never a fallback, and the benchmark does not run it. The requirements of M22, M24 and M27 for weights and revisions apply to the Whisper engines only. An Azure job whose audio may have been sent is never requeued, which limits 5.9. [T27](tasks/open/T27.md). |
 | M34 | **Superseded by M37.** A caller MAY give a submission ID with a job. A second submission with the same ID and the same content returns the original job, and different content is refused. The coordinator uses it when an answer is lost, because a second job could bill Azure twice. This changes 5.1 for such jobs only. [T28](tasks/closed/T28.md). |
-| M35 | A transcription without text fails and publishes nothing, because an empty SRT looks like finished work. This changes 5.5. [T29](tasks/open/T29.md). |
+| M35 | A transcription without text fails and publishes nothing, because an empty SRT looks like finished work. This changes 5.5. [T29](tasks/closed/T29.md). |
 | M36 | The rejected phrases of 5.5 step 7 apply to the Whisper engines only. They are hallucinations of Whisper, and a match would discard an Azure transcript that is already paid for. [T27](tasks/open/T27.md). |
 | M37 | A submission MAY carry a submission ID, which the service stores and shows on the job. It is a label and changes nothing else. After a lost answer, the coordinator finds its job by this ID and never sends it again. A repeat that returns the original job was dropped, because it is safe only while the job is retained. [T28](tasks/closed/T28.md). |
 | M38 | The engine name of Azure Speech is `azure-speech`. The coordinator checks it through `/health`. [T27](tasks/open/T27.md). |

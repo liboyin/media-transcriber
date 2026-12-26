@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 
 from media_transcriber.audio import DecoderGroup, DecodingError, EmptyAudioError
 from media_transcriber.engine import EngineAdapter, Profile, TranscriptionModel
-from media_transcriber.pipeline import PipelineResult, run_pipeline
+from media_transcriber.pipeline import NoSpeechError, PipelineResult, run_pipeline
 from media_transcriber.rejection import RejectedTranscriptionError
 from media_transcriber.staging import (
     MARKER_NAME,
@@ -160,6 +160,8 @@ def failure_for(phase: Phase, error: BaseException) -> NewFailure:
     category = Category.INTERNAL
     if isinstance(error, RejectedTranscriptionError):
         phase, category = Phase.REJECTION, Category.REJECTED
+    elif isinstance(error, NoSpeechError):
+        phase, category = Phase.TRANSCRIPTION, Category.EMPTY
     elif isinstance(error, MediaNotFoundError):
         category = Category.MISSING
     elif isinstance(error, StagingUnavailableError):

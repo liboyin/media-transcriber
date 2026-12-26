@@ -18,7 +18,7 @@ from helpers import wait_until, write_constant_wav
 import media_transcriber.worker as testee
 from media_transcriber.audio import DecoderGroup, DecodingError, EmptyAudioError
 from media_transcriber.engine import Profile, Segment
-from media_transcriber.pipeline import PipelineResult
+from media_transcriber.pipeline import NoSpeechError, PipelineResult
 from media_transcriber.rejection import REJECTED_SUBSTRINGS, RejectedTranscriptionError
 from media_transcriber.staging import MARKER_NAME, MediaNotFoundError, PathOutsideRootError, StagingUnavailableError
 from media_transcriber.store import Category, Phase, QueuedJob, Store, initialize
@@ -150,6 +150,7 @@ def test_staging_stale_treats_no_check_as_stale_during_share_activities() -> Non
     (Phase.DECODING, StagingUnavailableError('no marker'), (Phase.DECODING, Category.FILESYSTEM)),
     (Phase.PUBLICATION, StagingUnavailableError('no marker'), (Phase.PUBLICATION, Category.FILESYSTEM)),
     (Phase.TRANSCRIPTION, RejectedTranscriptionError('x'), (Phase.REJECTION, Category.REJECTED)),
+    (Phase.TRANSCRIPTION, NoSpeechError(), (Phase.TRANSCRIPTION, Category.EMPTY)),
     (Phase.MODEL, ValueError('bad precision'), (Phase.MODEL, Category.MODEL)),
     (Phase.MODEL, FileNotFoundError('weights'), (Phase.MODEL, Category.MODEL)),
     (Phase.DECODING, DecodingError(Path('m'), 1, 'bad'), (Phase.DECODING, Category.DECODING)),
@@ -428,6 +429,19 @@ def test_a_rejected_transcription_fails_rejected_and_writes_nothing(service: Ser
     service.worker.step(service.store)
     assert service.failure(job_id) == ('rejection', 'rejected')
     assert not (service.root / 'video.srt').exists()
+
+
+def test_a_transcription_without_text_fails_and_publishes_nothing(service: Service) -> None:
+    """A silent recording fails as `empty` and leaves no SRT that a later job would find `existing` (M35)."""
+    service.model.segments = [Segment(0, 1, ' ')]
+    media = service.media()
+    job_id = service.submit(media)
+    service.worker.step(service.store)
+    assert service.failure(job_id) == ('transcription', 'empty')
+    assert not list(service.root.rglob('*.srt'))
+    retry = service.submit(media)
+    service.worker.step(service.store)
+    assert service.failure(retry) == ('transcription', 'empty')
 
 
 def test_an_engine_error_during_transcription_fails_internal(service: Service) -> None:
