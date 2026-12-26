@@ -30,7 +30,7 @@ Goals:
 Non-goals for this version:
 
 - Re-transcribing over an existing SRT, or recording which engine produced an SRT (M9).
-- Azure Speech or any other cloud engine. Azure is a planned engine, postponed (M6).
+- Azure Speech or any other cloud engine. Azure is a planned engine, which M33 adds after this version.
 - Automatic fallback from one engine or machine to another. A caller names a profile or takes the deployment's default.
 - Language auto-detection. The caller states the source language (M8).
 - Translation, diarization, word-level timestamps, and output formats other than SRT.
@@ -321,7 +321,7 @@ Changed or dropped:
 | `OverwritePolicy.ALWAYS` on SRT helpers | `NEVER` only (M9) |
 | Python entry points under D18 | Not kept. The HTTP API is the interface (assumption A1) |
 | WAV sidecar conversion | Dropped. Decoding happens in memory |
-| Azure transcriber | Postponed (M6) |
+| Azure transcriber | Planned by T27 (M33) |
 | SRT deduplication of caption downloads | Not part of the transcriber. Captions belong to the collector |
 
 ## 11. Engineering standards and governance
@@ -431,9 +431,11 @@ Decisions made by the user on 2026-12-26, for the `youtube-whisperer` coordinato
 | ID | Decision |
 |---|---|
 | M33 | Azure Speech is added now, as an engine in its own CPU deployment (ends M6's postponement, and extends M16). To name the Azure deployment is an explicit choice of Azure, so a job there needs no profile. Azure is still never a fallback, and the benchmark does not run it. The requirements of M22, M24 and M27 for weights and revisions apply to the Whisper engines only. An Azure job whose audio may have been sent is never requeued, which limits 5.9. [T27](tasks/open/T27.md). |
-| M34 | A caller MAY give a submission ID with a job. A second submission with the same ID and the same content returns the original job, and different content is refused. The coordinator uses it when an answer is lost, because a second job could bill Azure twice. This changes 5.1 for such jobs only. [T28](tasks/open/T28.md). |
+| M34 | **Superseded by M37.** A caller MAY give a submission ID with a job. A second submission with the same ID and the same content returns the original job, and different content is refused. The coordinator uses it when an answer is lost, because a second job could bill Azure twice. This changes 5.1 for such jobs only. [T28](tasks/open/T28.md). |
 | M35 | A transcription without text fails and publishes nothing, because an empty SRT looks like finished work. This changes 5.5. [T29](tasks/open/T29.md). |
 | M36 | The rejected phrases of 5.5 step 7 apply to the Whisper engines only. They are hallucinations of Whisper, and a match would discard an Azure transcript that is already paid for. [T27](tasks/open/T27.md). |
+| M37 | A submission MAY carry a submission ID, which the service stores and shows on the job. It is a label and changes nothing else. After a lost answer, the coordinator finds its job by this ID and never sends it again. A repeat that returns the original job was dropped, because it is safe only while the job is retained. [T28](tasks/open/T28.md). |
+| M38 | The engine name of Azure Speech is `azure-speech`. The coordinator checks it through `/health`. [T27](tasks/open/T27.md). |
 
 ## 14. Open questions
 

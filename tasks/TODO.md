@@ -10,10 +10,10 @@ This file holds the recommended order, the constraints that several tasks share,
 
 The tasks below combine the remaining initial backlog from [T1](closed/T1.md) with the findings and proposals of the [2026-12-25 project review](../project-reviews.md#2026-12-25--whole-repository-review-290ed66).
 
-1. [T9](open/T9.md): the benchmark and comparison subcommands.
-2. [T11](open/T11.md): the Mac deployment with launchd (independent of `T9` now that [T19](closed/T19.md) stabilized the `serve` CLI contract).
-3. [T28](open/T28.md), then [T29](open/T29.md): submission IDs and empty transcriptions. The `youtube-whisperer` coordinator needs both before it goes live.
-4. [T27](open/T27.md): the Azure Speech engine and its CPU deployment, which the user requested on 2026-12-26. It is independent of `T9` and `T11`.
+1. [T28](open/T28.md), then [T29](open/T29.md): submission IDs and empty transcriptions, for the `youtube-whisperer` coordinator.
+2. [T27](open/T27.md): the Azure Speech engine and its CPU deployment.
+3. [T11](open/T11.md): the Mac deployment with launchd. It follows the schema changes of T27 and T28.
+4. [T9](open/T9.md): the benchmark and comparison subcommands. The coordinator does not need them.
 
 These tasks are outside the sequence:
 
