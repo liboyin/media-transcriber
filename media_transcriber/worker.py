@@ -27,7 +27,13 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
 from media_transcriber.audio import DecoderGroup, DecodingError, EmptyAudioError
-from media_transcriber.engine import EngineAdapter, Profile, TranscriptionModel
+from media_transcriber.engine import (
+    EngineAdapter,
+    EngineAuthenticationError,
+    EngineServiceError,
+    Profile,
+    TranscriptionModel,
+)
 from media_transcriber.pipeline import NoSpeechError, PipelineResult, run_pipeline
 from media_transcriber.rejection import RejectedTranscriptionError
 from media_transcriber.staging import (
@@ -162,6 +168,10 @@ def failure_for(phase: Phase, error: BaseException) -> NewFailure:
         phase, category = Phase.REJECTION, Category.REJECTED
     elif isinstance(error, NoSpeechError):
         phase, category = Phase.TRANSCRIPTION, Category.EMPTY
+    elif isinstance(error, EngineAuthenticationError):
+        category = Category.AUTHENTICATION
+    elif isinstance(error, EngineServiceError):
+        category = Category.SERVICE
     elif isinstance(error, MediaNotFoundError):
         category = Category.MISSING
     elif isinstance(error, StagingUnavailableError):
@@ -248,7 +258,7 @@ class Worker:
         self._resident: tuple[str, str, TranscriptionModel] | None = None
         """The resident profile's name, its engine, and its loaded model."""
         self._resident_name: str | None = None
-        """The resident profile's name alone, for readers on other threads, which never touch the model."""
+        """The resident profile's name alone, for readers on other threads. Of these, only `abandon` touches the model."""
         self._staging_check: StagingCheck | None = None
         now = monotonic()
         self._activity = Activity(ActivityName.IDLE, None, now, now)
@@ -309,6 +319,10 @@ class Worker:
         finally:
             if acquired:
                 self._publication_lock.release()
+        # After the flag, so that nothing the model still returns is recorded or published.
+        resident = self._resident
+        if resident is not None:
+            resident[2].stop()
         self.stop()
 
     def run(self) -> None:

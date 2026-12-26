@@ -46,7 +46,7 @@ def resolve_weights(weights_dir: Path, profile: Profile) -> Path:
         ValueError: If `profile.model` is not a valid repository identifier or `profile.revision`
             is not a 40-character lowercase hexadecimal commit hash (M27).
     """
-    if not is_commit_hash(profile.revision):
+    if profile.model is None or profile.revision is None or not is_commit_hash(profile.revision):
         raise ValueError(
             f'Profile {profile.name} revision must be a 40-character lowercase hex commit hash, '
             f'got {profile.revision!r}'

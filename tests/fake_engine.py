@@ -21,6 +21,12 @@ class FakeModel:
         self.calls: list[tuple[Waveform, str]] = []
         self.consumed = 0
         self.on_transcribe: list[Callable[[], None]] = []
+        self.hallucinates = True
+        self.stops = 0
+
+    def stop(self) -> None:
+        """Count the request to stop."""
+        self.stops += 1
 
     def transcribe(self, waveform: Waveform, language: str) -> Iterable[Segment]:
         """Record the call, run the scripted hooks, and return a lazy iterator over the scripted segments."""
@@ -55,6 +61,7 @@ class FakeAdapter:
         self.releases = 0
         self.on_load: list[Callable[[], None]] = []
         self.accelerator = True
+        self.repeatable = True
         self.version: str | None = None
 
     def library_version(self) -> str | None:

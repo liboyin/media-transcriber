@@ -26,7 +26,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from media_transcriber import faster_whisper_adapter, mlx_whisper_adapter
+from media_transcriber import azure_speech_adapter, faster_whisper_adapter, mlx_whisper_adapter
 from media_transcriber.audio import DecoderGroup
 from media_transcriber.config import Settings
 from media_transcriber.engine import EngineAdapter
@@ -74,11 +74,13 @@ class Components:
 
 
 def default_components(settings: Settings) -> Components:
-    """Return the real adapters, both loading from the configured weights directory (M22)."""
-    adapters: list[EngineAdapter] = [
-        faster_whisper_adapter.FasterWhisperAdapter(settings.weights_dir),
-        mlx_whisper_adapter.MlxWhisperAdapter(settings.weights_dir),
-    ]
+    """Return the real adapters. The Whisper ones load from the weights directory, if there is one (M22)."""
+    adapters: list[EngineAdapter] = [azure_speech_adapter.AzureSpeechAdapter(settings.azure)]
+    if settings.weights_dir is not None:
+        adapters += [
+            faster_whisper_adapter.FasterWhisperAdapter(settings.weights_dir),
+            mlx_whisper_adapter.MlxWhisperAdapter(settings.weights_dir),
+        ]
     return Components(adapters={adapter.name: adapter for adapter in adapters})
 
 
@@ -398,13 +400,13 @@ def create_app(
                                 f'Unknown profile {name!r}; known: {list(profiles.profiles)}')
         adapter = rt.components.adapters.get(profile.engine)
         engine_language = None if adapter is None else adapter.engine_language(body.language)
-        if engine_language is None:
+        if adapter is None or engine_language is None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                                 f'Profile {name!r} does not support the language {body.language!r}')
         job = await rt.db(lambda store: store.submit(
             path=body.path, language=body.language, engine_language=engine_language, profile=name,
             submission_id=None if body.submission_id is None else str(body.submission_id),
-            retention_seconds=rt.settings.job_retention,
+            repeatable=adapter.repeatable, retention_seconds=rt.settings.job_retention,
         ))
         rt.worker.wake()
         return job

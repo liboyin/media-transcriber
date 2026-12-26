@@ -29,12 +29,15 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAX_INTERRUPTIONS = 3
 """Recovery fails a job at its third interruption instead of requeueing it, so that a job that ends
 the process every time cannot block the queue in a restart loop (DESIGN 5.9)."""
 
 _BUSY_TIMEOUT_SECONDS = 30.0
+
+_AFTER_BILLING = ('transcription', 'rejection', 'publication')
+"""The phases in which a paid engine can have received the audio. The phase is saved before the audio leaves."""
 
 type Record = dict[str, object]
 
@@ -73,6 +76,8 @@ class Category(StrEnum):
     DECODING = 'decoding'
     REJECTED = 'rejected'
     EMPTY = 'empty'
+    AUTHENTICATION = 'authentication'
+    SERVICE = 'service'
     MODEL = 'model'
     FILESYSTEM = 'filesystem'
     INTERNAL = 'internal'
@@ -158,6 +163,7 @@ CREATE TABLE jobs (
     language TEXT NOT NULL,
     engine_language TEXT NOT NULL,
     profile TEXT NOT NULL,
+    repeatable INTEGER NOT NULL,
     state TEXT NOT NULL,
     phase TEXT,
     outcome TEXT,
@@ -342,7 +348,7 @@ class Store:
 
     def submit(
         self, *, path: str, language: str, engine_language: str, profile: str, retention_seconds: float,
-        submission_id: str | None = None,
+        submission_id: str | None = None, repeatable: bool = True,
     ) -> Record:
         """Create a queued job and return its representation, first deleting expired jobs.
 
@@ -357,6 +363,8 @@ class Store:
             profile: The name of the profile to run.
             retention_seconds: How long a finished job stays readable.
             submission_id: The caller's label for the job. It is stored and shown, and never compared (M37).
+            repeatable: Whether recovery may run the job again once its transcription has begun. The row keeps
+                it, so that a later change of the profiles cannot make a paid job repeatable (M33).
 
         Returns:
             The new job.
@@ -367,9 +375,10 @@ class Store:
             job_id = uuid.uuid4().hex
             connection.execute(
                 'INSERT INTO jobs'
-                ' (id, submission_id, path, language, engine_language, profile, state, created_at, updated_at)'
-                ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                (job_id, submission_id, path, language, engine_language, profile, JobState.QUEUED, now, now),
+                ' (id, submission_id, path, language, engine_language, profile, repeatable, state, created_at,'
+                ' updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (job_id, submission_id, path, language, engine_language, profile, repeatable, JobState.QUEUED, now,
+                 now),
             )
             row = connection.execute('SELECT * FROM jobs WHERE id = ?', (job_id,)).fetchone()
             return _job_record(row, None)
@@ -487,28 +496,37 @@ class Store:
         """Requeue the jobs that a restart or a crash interrupted, up to a cap per job (DESIGN 5.9).
 
         Each running job counts one more interruption. Below `MAX_INTERRUPTIONS` it returns to
-        `queued`. At the cap it fails with an `internal` failure in the phase it was in.
+        `queued`. At the cap it fails with an `internal` failure in the phase it was in. A job that is not
+        repeatable fails at once if its transcription can have begun, because the engine can have billed it.
         """
         with self._write() as connection:
             now = self._clock()
             rows = connection.execute(
-                "SELECT id, phase, interruptions FROM jobs WHERE state = 'running' ORDER BY seq",
+                "SELECT id, phase, interruptions, repeatable FROM jobs WHERE state = 'running' ORDER BY seq",
             ).fetchall()
             for row in rows:
                 count = row['interruptions'] + 1
-                if count < MAX_INTERRUPTIONS:
+                billed = not row['repeatable'] and row['phase'] in _AFTER_BILLING
+                if count < MAX_INTERRUPTIONS and not billed:
                     self._update(
                         connection, row['id'], JobState.RUNNING, now, state=JobState.QUEUED, phase=None,
                         started_at=None, queue_wait_seconds=None, interruptions=count,
                     )
                     continue
-                logger.warning('Job %s was interrupted %d times; failing it', row['id'], count)
+                logger.warning('Job %s was interrupted (%d in total); failing it', row['id'], count)
                 phase = Phase(row['phase'] or Phase.STAGING)
                 self._update(
                     connection, row['id'], JobState.RUNNING, now, state=JobState.FAILED, finished_at=now,
                     interruptions=count,
                 )
-                message = f'Interrupted {count} times by a restart or a crash of the service; not requeued again'
+                message = (
+                    'Interrupted by a restart or a crash of the service, and not repeated, because the engine can have '
+                    'charged for the audio already'
+                ) if billed else (
+                    f'Interrupted {count} times by a restart or a crash of the service; not requeued again'
+                )
+                if billed and phase is Phase.PUBLICATION:
+                    message += '. A complete SRT can be on the share'
                 self._insert_failure(connection, row['id'], NewFailure(phase, Category.INTERNAL, message), now)
 
     # Row helpers

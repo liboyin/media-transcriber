@@ -80,9 +80,9 @@ class _Profile(_Response):
 
     name: str
     engine: str
-    model: str
-    revision: str
-    precision: str
+    model: str | None = Field(description='Null for a cloud engine, like the revision and the precision.')
+    revision: str | None
+    precision: str | None
     decoding: dict[str, str | int | float | bool]
     default: bool = Field(description='Whether a request without a profile runs this one.')
     languages: list[str] = Field(description="The engine's language codes, sorted.")
@@ -130,7 +130,9 @@ class _EngineHealth(_Response):
 
     name: str
     version: str | None = Field(description='The installed library version, or null when not installed.')
-    accelerator_available: bool = Field(description='Checked once at startup.')
+    accelerator_available: bool = Field(description=(
+        'Checked once at startup. For Azure Speech: whether the SDK loads and the credentials are set.'
+    ))
 
 
 class Health(_Response):

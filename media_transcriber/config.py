@@ -13,17 +13,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self
 
-from media_transcriber import faster_whisper_adapter, mlx_whisper_adapter
+from media_transcriber import azure_speech_adapter, faster_whisper_adapter, mlx_whisper_adapter
+from media_transcriber.azure_speech_adapter import AzureCredentials
 from media_transcriber.engine import Profile
 from media_transcriber.weights import is_commit_hash
 
 __all__ = ['ENGINES', 'ProfileSet', 'Settings', 'SettingsError', 'baseline_profile', 'load_profiles']
 
-ENGINES = frozenset({faster_whisper_adapter.ENGINE, mlx_whisper_adapter.ENGINE})
+WHISPER_ENGINES = frozenset({faster_whisper_adapter.ENGINE, mlx_whisper_adapter.ENGINE})
+"""The engines that load weights, so their profiles name a model, a revision and a precision."""
+
+ENGINES = WHISPER_ENGINES | {azure_speech_adapter.ENGINE}
 """The engines that a profile may name (DESIGN section 8)."""
 
-_PROFILE_FIELDS = ('name', 'engine', 'model', 'revision', 'precision')
-_PROFILE_KEYS = frozenset({*_PROFILE_FIELDS, 'decoding'})
+_MODEL_FIELDS = ('model', 'revision', 'precision')
+_PROFILE_KEYS = frozenset({'name', 'engine', *_MODEL_FIELDS, 'decoding'})
 _FILE_KEYS = frozenset({'default', 'profiles'})
 
 
@@ -52,8 +56,8 @@ def baseline_profile(platform: str) -> Profile:
 def load_profiles(path: Path | None, platform: str) -> ProfileSet:
     """Read the profiles file, or offer the platform's baseline profile without one (M24).
 
-    The file holds `[[profiles]]` tables with `name`, `engine`, `model`, `revision` and
-    `precision`, and an optional `decoding` table of scalar settings. A top-level `default` names
+    The file holds `[[profiles]]` tables with `name` and `engine`, and for a Whisper engine also `model`,
+    `revision` and `precision`. A `decoding` table of scalar settings is optional. A top-level `default` names
     the default profile. Without it, the first profile is the default. The adapter checks the
     precision and the decoding settings when it loads the profile.
 
@@ -103,15 +107,21 @@ def _profile(path: Path, index: int, table: object) -> Profile:
     unknown = set(table) - _PROFILE_KEYS
     if unknown:
         raise SettingsError(f'{where} has unknown keys: {sorted(unknown)}')
+    if table.get('engine') in WHISPER_ENGINES or table.get('engine') not in ENGINES:
+        required = ['name', 'engine', *_MODEL_FIELDS]
+    else:
+        required = ['name', 'engine']
+        if surplus := sorted(set(table) & set(_MODEL_FIELDS)):
+            raise SettingsError(f'{where} is for a cloud engine, which takes no {", ".join(surplus)}')
     values = {}
-    for name in _PROFILE_FIELDS:
+    for name in required:
         value = table.get(name)
         if not isinstance(value, str) or not value:
             raise SettingsError(f'{where} needs `{name}` as a non-empty string')
         values[name] = value
     if values['engine'] not in ENGINES:
         raise SettingsError(f'{where} names the unknown engine {values["engine"]!r}; known: {sorted(ENGINES)}')
-    if not is_commit_hash(values['revision']):
+    if 'revision' in values and not is_commit_hash(values['revision']):
         raise SettingsError(
             f'{where} needs `revision` as a 40-character lowercase hex commit hash, got {values["revision"]!r}'
         )
@@ -136,7 +146,9 @@ class Settings:
         staging_dir: The staging root (`TRANSCRIBER_STAGING_DIR`, required).
         database: The SQLite file, never on the share (`TRANSCRIBER_DATABASE`, required).
         weights_dir: The weights directory, laid out as a Hugging Face cache (`TRANSCRIBER_WEIGHTS_DIR`,
-            required, M22).
+            M22). Required if a profile runs a Whisper engine, and None without it.
+        azure: The credentials of Azure Speech (`TRANSCRIBER_AZURE_SPEECH_KEY` and
+            `TRANSCRIBER_AZURE_SPEECH_REGION`). Required if a profile runs Azure Speech, and None without it.
         profiles: The profiles from `TRANSCRIBER_PROFILES_FILE`, or the platform's baseline (M24).
         host: The address the HTTP server binds (`TRANSCRIBER_HOST`).
         port: The TCP port (`TRANSCRIBER_PORT`).
@@ -154,8 +166,9 @@ class Settings:
 
     staging_dir: Path
     database: Path
-    weights_dir: Path
+    weights_dir: Path | None
     profiles: ProfileSet
+    azure: AzureCredentials | None = None
     host: str = '0.0.0.0'
     port: int = 8000
     job_retention: float = 7 * 24 * 60 * 60
@@ -186,16 +199,33 @@ class Settings:
             SettingsError: If a required variable is missing, or a value or the profiles file is invalid.
         """
         profiles_file = environ.get('TRANSCRIBER_PROFILES_FILE') or None
+        profiles = load_profiles(None if profiles_file is None else Path(profiles_file), platform)
+        engines = {profile.engine for profile in profiles.profiles.values()}
         return cls(
             staging_dir=_path(environ, 'TRANSCRIBER_STAGING_DIR'),
             database=_path(environ, 'TRANSCRIBER_DATABASE'),
-            weights_dir=_path(environ, 'TRANSCRIBER_WEIGHTS_DIR'),
-            profiles=load_profiles(None if profiles_file is None else Path(profiles_file), platform),
+            weights_dir=_path(environ, 'TRANSCRIBER_WEIGHTS_DIR') if engines & WHISPER_ENGINES else None,
+            profiles=profiles,
+            azure=_azure(environ) if azure_speech_adapter.ENGINE in engines else None,
             host=environ.get('TRANSCRIBER_HOST') or '0.0.0.0',
             port=_port(environ.get('TRANSCRIBER_PORT') or '8000'),
             job_retention=_number(environ, 'TRANSCRIBER_JOB_RETENTION_DAYS', 7.0) * 86400,
             shutdown_grace=_number(environ, 'TRANSCRIBER_SHUTDOWN_GRACE', 30.0),
         )
+
+
+def _azure(environ: Mapping[str, str]) -> AzureCredentials:
+    """Return the credentials of Azure Speech.
+
+    Raises:
+        SettingsError: If one is missing. The message holds neither value.
+    """
+    names = ('TRANSCRIBER_AZURE_SPEECH_KEY', 'TRANSCRIBER_AZURE_SPEECH_REGION')
+    missing = [name for name in names if not environ.get(name)]
+    if missing:
+        raise SettingsError(f'A profile runs Azure Speech, so {" and ".join(missing)} must be set')
+    key, region = (environ[name] for name in names)
+    return AzureCredentials(key=key, region=region)
 
 
 def _path(environ: Mapping[str, str], name: str) -> Path:

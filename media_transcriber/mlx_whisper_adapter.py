@@ -42,11 +42,16 @@ _FP16_BY_PRECISION = {'float16': True, 'float32': False}
 class MlxWhisperModel:
     """An MLX Whisper model that `ModelHolder` holds, ready for one waveform after another."""
 
+    hallucinates = True
+
     def __init__(self, directory: str, fp16: bool, model: Whisper) -> None:
         """Wrap the model that `ModelHolder` loaded from a snapshot directory at a precision."""
         self._directory = directory
         self._fp16 = fp16
         self._model = model
+
+    def stop(self) -> None:
+        """Do nothing: the library cannot be interrupted, and its work costs nothing."""
 
     def transcribe(self, waveform: Waveform, language: str) -> list[Segment]:
         """Transcribe a waveform with the library's default decoding options.
@@ -79,6 +84,7 @@ class MlxWhisperAdapter:
     """The adapter that loads MLX Whisper profiles from the weights directory."""
 
     name = ENGINE
+    repeatable = True
 
     def __init__(self, weights_dir: Path) -> None:
         """Create an adapter that loads weights from a directory laid out as a Hugging Face cache (M22)."""

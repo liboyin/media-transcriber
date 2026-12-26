@@ -12,10 +12,21 @@ from typing import Protocol
 import numpy as np
 import numpy.typing as npt
 
-__all__ = ['EngineAdapter', 'Profile', 'Segment', 'TranscriptionModel', 'Waveform']
+__all__ = [
+    'EngineAdapter', 'EngineAuthenticationError', 'EngineServiceError', 'Profile', 'Segment', 'TranscriptionModel',
+    'Waveform',
+]
 
 Waveform = npt.NDArray[np.float32]
 """Mono 16 kHz samples in the range [-1, 1), as `media_transcriber.audio` decodes them."""
+
+
+class EngineAuthenticationError(RuntimeError):
+    """A cloud engine refused the deployment's credentials. The message holds no secret."""
+
+
+class EngineServiceError(RuntimeError):
+    """A cloud engine failed, or did not answer in time. The message holds no secret."""
 
 
 @dataclass(frozen=True)
@@ -44,22 +55,25 @@ class Profile:
     Attributes:
         name: The name that requests and results use.
         engine: The name of the adapter that loads the profile.
-        model: The model's identifier, such as a Hugging Face repository.
-        revision: The model's pinned revision.
-        precision: The numeric precision, such as `float32` or `float16`.
+        model: The model's identifier, such as a Hugging Face repository. None for a cloud engine.
+        revision: The model's pinned revision. None for a cloud engine.
+        precision: The numeric precision, such as `float32` or `float16`. None for a cloud engine.
         decoding: Adapter-specific decoding settings. The adapter rejects keys it does not know.
     """
 
     name: str
     engine: str
-    model: str
-    revision: str
-    precision: str
+    model: str | None = None
+    revision: str | None = None
+    precision: str | None = None
     decoding: Mapping[str, str | int | float | bool] = field(default_factory=dict)
 
 
 class TranscriptionModel(Protocol):
     """A loaded model, ready to transcribe one waveform after another."""
+
+    hallucinates: bool
+    """Whether the known bad phrases show that a run went wrong. True for Whisper only (M36)."""
 
     def transcribe(self, waveform: Waveform, language: str) -> Iterable[Segment]:
         """Transcribe a waveform in its stated source language.
@@ -74,12 +88,22 @@ class TranscriptionModel(Protocol):
         """
         ...
 
+    def stop(self) -> None:
+        """Ask a running `transcribe` to end, because the service shuts down. Called from another thread.
+
+        An engine that cannot be interrupted does nothing. Its work ends with the process (DESIGN 5.9).
+        """
+        ...
+
 
 class EngineAdapter(Protocol):
-    """An adapter around one inference library."""
+    """An adapter around one inference library, or around one cloud service."""
 
     name: str
     """The name that profiles use in `Profile.engine`."""
+
+    repeatable: bool
+    """Whether an interrupted job may run again by itself. False if each run costs money (M33)."""
 
     def library_version(self) -> str | None:
         """Return the installed version of the engine's library, or None when it is not installed (DESIGN M28)."""

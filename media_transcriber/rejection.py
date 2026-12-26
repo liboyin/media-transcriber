@@ -3,7 +3,7 @@
 Whisper sometimes hallucinates credits from its training data on silence or music. A run that
 contains one is untrustworthy as a whole, so it is rejected rather than filtered. The phrases are
 those of `youtube-whisperer`'s `rejection_policy.py` at the source revision, and they apply to
-every engine.
+the Whisper engines only (M36).
 """
 
 from collections.abc import Iterable, Iterator

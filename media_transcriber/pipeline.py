@@ -85,7 +85,7 @@ def run_pipeline(
     Raises:
         DecodingError: If ffmpeg fails.
         EmptyAudioError: If the media file decodes to no samples. No model work has started.
-        RejectedTranscriptionError: If a segment contains a rejected substring.
+        RejectedTranscriptionError: If a segment of a model that hallucinates contains a rejected substring (M36).
         NoSpeechError: If no segment holds any text. An empty SRT would look like finished work (M35).
         Exception: Whatever `checkpoint`, `load_model` or the model raises, unchanged.
     """
@@ -94,7 +94,8 @@ def run_pipeline(
     decoded = clock()
     model = load_model()
     loaded = clock()
-    segments = list(reject_bad_segments(model.transcribe(waveform, language)))
+    produced = model.transcribe(waveform, language)
+    segments = list(reject_bad_segments(produced) if model.hallucinates else produced)
     transcribed = clock()
     srt_text = segments_to_srt(segments)
     serialized = clock()

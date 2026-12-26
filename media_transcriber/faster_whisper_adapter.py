@@ -41,9 +41,14 @@ BASELINE_PROFILE = Profile(
 class FasterWhisperModel:
     """A faster-whisper model loaded on the GPU, ready for one waveform after another."""
 
+    hallucinates = True
+
     def __init__(self, model: WhisperModel) -> None:
         """Wrap a loaded faster-whisper model."""
         self._model = model
+
+    def stop(self) -> None:
+        """Do nothing: the library cannot be interrupted, and its work costs nothing."""
 
     def transcribe(self, waveform: Waveform, language: str) -> Iterable[Segment]:
         """Transcribe a waveform with the library's default decoding options.
@@ -73,6 +78,7 @@ class FasterWhisperAdapter:
     """The adapter that loads faster-whisper profiles from the weights directory."""
 
     name = ENGINE
+    repeatable = True
 
     def __init__(self, weights_dir: Path) -> None:
         """Create an adapter that loads weights from a directory laid out as a Hugging Face cache (M22)."""
@@ -128,6 +134,8 @@ class FasterWhisperAdapter:
         if profile.decoding:
             raise ValueError(f'Engine {ENGINE} accepts no decoding settings, but profile {profile.name} has '
                              f'{sorted(profile.decoding)}.')
+        if profile.precision is None:
+            raise ValueError(f'Profile {profile.name} names no precision.')
         directory = resolve_weights(self.weights_dir, profile)
         # faster-whisper 1.2.1 replaces a missing tokenizer.json with openai/whisper-tiny's from the
         # Hub, and does not pass local_files_only to that lookup. Its other files fail or fall
