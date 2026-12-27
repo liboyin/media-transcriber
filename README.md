@@ -114,7 +114,7 @@ TRANSCRIBER_WEIGHTS_DIR=/path/to/weights python3 -m media_transcriber
 
 ### The Mac deployment
 
-launchd runs the service as an agent of the logged-in user, from `deploy/media-transcriber.plist`. It starts at login, and again after every exit. It needs an Apple silicon Mac with macOS 15 or newer, `uv`, and Homebrew's `ffmpeg`.
+launchd runs the service as an agent of the logged-in user, from `deploy/media-transcriber.plist`. It starts again after every exit, and by default also at login. It needs an Apple silicon Mac with macOS 15 or newer, `uv`, and Homebrew's `ffmpeg`.
 
 **Install it.** Use a checkout of its own, outside `Documents`, `Desktop` and `Downloads`, which macOS protects.
 
@@ -142,7 +142,18 @@ launchd runs the service as an agent of the logged-in user, from `deploy/media-t
        --revision 49e6aa286ad60c14352c404340ded53710378a11 --cache-dir "$WEIGHTS"
    ```
 
-4. Start it: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/media-transcriber.plist`.
+4. Start it, in one of two ways:
+
+   - **At every login, and now:** `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/media-transcriber.plist`.
+   - **Only by hand:** launchd loads what is in `~/Library/LaunchAgents` at login, so move the file away first. Run the second command whenever you want the service.
+
+     ```sh
+     mv ~/Library/LaunchAgents/media-transcriber.plist ~/.local/share/media-transcriber/
+     launchctl bootstrap gui/$(id -u) ~/.local/share/media-transcriber/media-transcriber.plist
+     ```
+
+   To change to the other way later, move the file. Step 2 always writes it to `~/Library/LaunchAgents`, so move it again after you repeat that step.
+
 5. macOS can ask two questions about `python3.14`, also after the next restart. Allow both:
 
    - **Files on a network volume:** without it, the service cannot read the share. macOS can also allow this by itself and only show a notification.
@@ -152,7 +163,7 @@ launchd runs the service as an agent of the logged-in user, from `deploy/media-t
 
 **Stop or update it.**
 
-- `launchctl bootout gui/$(id -u)/media-transcriber` stops it until the next login. Delete the file in `~/Library/LaunchAgents` to remove it for good.
+- `launchctl bootout gui/$(id -u)/media-transcriber` stops it until the next login, or until you start it by hand. Delete the `.plist` file to remove it for good.
 - A stop can take a minute. `launchctl print gui/$(id -u)/media-transcriber` fails once the service is gone, and only then can it start again.
 - To update, stop it, run `git pull` and `uv sync --locked --no-dev`, repeat step 2 with the same two paths if the file in `deploy/` changed, and start it.
 - To move the weights, stop it, move their folder, repeat step 2 with the new path, and start it.
