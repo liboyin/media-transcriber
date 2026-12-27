@@ -119,25 +119,28 @@ launchd runs the service as an agent of the logged-in user, from `deploy/media-t
 **Install it.** Use a checkout of its own, outside `Documents`, `Desktop` and `Downloads`, which macOS protects.
 
 1. Mount the staging share, and add it to the login items, so that it is mounted again after a restart.
-2. In the checkout, create the environment and the directories, and download the weights once (3.1 GB):
-
-   ```sh
-   uv sync --locked --no-dev
-   mkdir -p ~/.local/share/media-transcriber/weights ~/Library/LaunchAgents ~/Library/Logs
-   .venv/bin/hf download mlx-community/whisper-large-v3-mlx \
-     --revision 49e6aa286ad60c14352c404340ded53710378a11 --cache-dir ~/.local/share/media-transcriber/weights
-   ```
-
-3. Write the agent's file, with the staging root on this Mac in the first line:
+2. In the checkout, write the agent's file. Set the staging root on this Mac and the folder for the weights in the first two lines, both as absolute paths:
 
    ```sh
    STAGING="/Volumes/share/staging"
-   sed -e "s|__REPO__|$PWD|" -e "s|__HOME__|$HOME|" -e "s|__STAGING__|$STAGING|" \
+   WEIGHTS="$HOME/.local/share/media-transcriber/weights"
+   mkdir -p ~/Library/LaunchAgents
+   sed -e "s|__REPO__|$PWD|" -e "s|__HOME__|$HOME|" -e "s|__STAGING__|$STAGING|" -e "s|__WEIGHTS__|$WEIGHTS|" \
      deploy/media-transcriber.plist > ~/Library/LaunchAgents/media-transcriber.plist
    plutil -p ~/Library/LaunchAgents/media-transcriber.plist
    ```
 
-   Compare the printed paths with the real ones. `sed` damages a path that contains `&`, `|`, `<` or a backslash, so edit the file by hand for such a path.
+   - The folder for the weights must be on a local disk that is mounted whenever the service runs.
+   - Compare the printed paths with the real ones. `sed` damages a path that contains `&`, `|`, `<` or a backslash, so edit the file by hand for such a path.
+
+3. In the same terminal, create the environment and the directories, and download the weights once (3.1 GB):
+
+   ```sh
+   uv sync --locked --no-dev
+   mkdir -p "$WEIGHTS" ~/.local/share/media-transcriber ~/Library/Logs &&
+     .venv/bin/hf download mlx-community/whisper-large-v3-mlx \
+       --revision 49e6aa286ad60c14352c404340ded53710378a11 --cache-dir "$WEIGHTS"
+   ```
 
 4. Start it: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/media-transcriber.plist`.
 5. macOS can ask whether Python may access files on a network volume. Allow it. Until then, the service cannot read the share.
@@ -147,7 +150,8 @@ launchd runs the service as an agent of the logged-in user, from `deploy/media-t
 
 - `launchctl bootout gui/$(id -u)/media-transcriber` stops it until the next login. Delete the file in `~/Library/LaunchAgents` to remove it for good.
 - A stop can take a minute. `launchctl print gui/$(id -u)/media-transcriber` fails once the service is gone, and only then can it start again.
-- To update, stop it, run `git pull` and `uv sync --locked --no-dev`, repeat step 3 if the file in `deploy/` changed, and start it.
+- To update, stop it, run `git pull` and `uv sync --locked --no-dev`, repeat step 2 with the same two paths if the file in `deploy/` changed, and start it.
+- To move the weights, stop it, move their folder, repeat step 2 with the new path, and start it.
 - An update of Python can make macOS ask for the network volume again.
 
 **Know its limits.**

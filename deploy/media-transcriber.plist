@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- The launchd agent of the Mac deployment. README ("The Mac deployment") has the command that fills in
-     __REPO__, __HOME__ and __STAGING__ and writes the result to ~/Library/LaunchAgents. launchd expands
+     __REPO__, __HOME__, __STAGING__ and __WEIGHTS__ and writes the result to ~/Library/LaunchAgents. launchd expands
      neither ~ nor a variable, so every path here must be absolute. -->
 <plist version="1.0">
 <dict>
@@ -29,7 +29,7 @@
         <key>TRANSCRIBER_DATABASE</key>
         <string>__HOME__/.local/share/media-transcriber/transcriber.sqlite3</string>
         <key>TRANSCRIBER_WEIGHTS_DIR</key>
-        <string>__HOME__/.local/share/media-transcriber/weights</string>
+        <string>__WEIGHTS__</string>
         <key>TRANSCRIBER_PORT</key>
         <string>8000</string>
     </dict>

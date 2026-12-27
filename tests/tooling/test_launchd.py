@@ -21,17 +21,19 @@ REPO = Path(__file__).parents[2]
 TEMPLATE = REPO / 'deploy/media-transcriber.plist'
 README = (REPO / 'README.md').read_text()
 STAGING = '/Volumes/my share/staging'
+WEIGHTS = 'my models/weights'
 
 
 @pytest.fixture
 def agent(tmp_path: Path) -> dict[str, Any]:
-    """Return the agent's file as README's own command writes it, for a staging root with a space."""
+    """Return the agent's file as README's own commands write it, for paths with a space, after its `mkdir` commands."""
     [command] = re.findall(r'( +STAGING=.+?\n)   ```', README, re.DOTALL)
     command = command.replace('/Volumes/share/staging', STAGING)
-    (tmp_path / 'Library/LaunchAgents').mkdir(parents=True)
+    command = command.replace('.local/share/media-transcriber/weights', WEIGHTS)
+    [directories] = re.findall(r'mkdir -p "\$WEIGHTS".+(?= &&)', README)
     # `plutil` exists only on macOS. The stub parses nothing, because plistlib does it below.
     subprocess.run(
-        ['bash', '-euc', f'plutil() {{ :; }}\n{command}'], check=True, cwd=REPO,
+        ['bash', '-euc', f'plutil() {{ :; }}\n{command}\n{directories}'], check=True, cwd=REPO,
         env={'PATH': os.environ['PATH'], 'HOME': str(tmp_path)},
     )
     return plistlib.loads((tmp_path / 'Library/LaunchAgents/media-transcriber.plist').read_bytes())
@@ -56,14 +58,13 @@ def test_the_agent_starts_the_service_with_valid_settings(agent: dict[str, Any])
 
 def test_readme_creates_every_directory_that_the_agent_needs(agent: dict[str, Any], tmp_path: Path) -> None:
     """The agent creates no directory for a log, and the service creates none for its database."""
-    [created] = re.findall(r'mkdir -p (.+)', README)
-    directories = {Path(name.replace('~', str(tmp_path))) for name in created.split()}
     environ = agent['EnvironmentVariables']
     weights = Path(environ['TRANSCRIBER_WEIGHTS_DIR'])
-    assert weights in directories
-    assert Path(environ['TRANSCRIBER_DATABASE']).parent == weights.parent
-    assert {Path(agent[key]).parent for key in ('StandardOutPath', 'StandardErrorPath')} <= directories
-    assert f'--cache-dir {str(weights).replace(str(tmp_path), "~")}\n' in README
+    assert weights == tmp_path / WEIGHTS
+    needed = [weights, Path(environ['TRANSCRIBER_DATABASE']).parent]
+    needed += [Path(agent[key]).parent for key in ('StandardOutPath', 'StandardErrorPath')]
+    assert all(directory.is_dir() for directory in needed)
+    assert '--cache-dir "$WEIGHTS"\n' in README
     assert BASELINE_PROFILE.model in README and BASELINE_PROFILE.revision in README
 
 
