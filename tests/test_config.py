@@ -6,6 +6,7 @@ import pytest
 
 import media_transcriber.config as testee
 from media_transcriber import faster_whisper_adapter, mlx_whisper_adapter
+from media_transcriber.azure_speech_adapter import AzureCredentials
 from media_transcriber.engine import Profile
 
 REQUIRED = {
@@ -174,3 +175,50 @@ def test_from_environ_rejects_a_database_inside_the_staging_directory(database: 
     """The SQLite database is never on the staging share, checked syntactically at startup (section 9, M27)."""
     with pytest.raises(testee.SettingsError, match='TRANSCRIBER_DATABASE'):
         testee.Settings.from_environ({**REQUIRED, 'TRANSCRIBER_DATABASE': database})
+
+
+# Azure Speech
+
+AZURE_PROFILE = '[[profiles]]\nname = "azure"\nengine = "azure-speech"\n'
+AZURE_ENVIRON = {'TRANSCRIBER_AZURE_SPEECH_KEY': 'synthetic-key', 'TRANSCRIBER_AZURE_SPEECH_REGION': 'nowhere'}
+
+
+def azure_environ(tmp_path: Path, profiles: str = AZURE_PROFILE) -> dict[str, str]:
+    """Return the environment of an Azure deployment, which has no weights directory."""
+    paths = {name: value for name, value in REQUIRED.items() if name != 'TRANSCRIBER_WEIGHTS_DIR'}
+    return {**paths, **AZURE_ENVIRON, 'TRANSCRIBER_PROFILES_FILE': str(write(tmp_path, profiles))}
+
+
+def test_an_azure_deployment_needs_credentials_and_no_weights(tmp_path: Path) -> None:
+    """The cloud engine has no model, revision, precision or weights directory (M33)."""
+    settings = testee.Settings.from_environ(azure_environ(tmp_path))
+    assert settings.weights_dir is None
+    assert settings.azure == AzureCredentials('synthetic-key', 'nowhere')
+    assert settings.profiles.profiles == {'azure': Profile('azure', 'azure-speech')}
+    assert 'synthetic-key' not in repr(settings)
+
+
+@pytest.mark.parametrize('name', sorted(AZURE_ENVIRON))
+def test_an_azure_deployment_does_not_start_without_its_credentials(tmp_path: Path, name: str) -> None:
+    """The message names the missing variable, and never the value of the other one."""
+    with pytest.raises(testee.SettingsError, match=name) as raised:
+        testee.Settings.from_environ({**azure_environ(tmp_path), name: ''})
+    assert not any(value in str(raised.value) for value in AZURE_ENVIRON.values())
+
+
+def test_a_whisper_deployment_ignores_azure_credentials() -> None:
+    """Only a deployment with an Azure profile holds the key."""
+    assert testee.Settings.from_environ({**REQUIRED, **AZURE_ENVIRON}, platform='linux').azure is None
+
+
+def test_a_deployment_with_both_kinds_of_engine_needs_a_weights_directory(tmp_path: Path) -> None:
+    """The requirement follows the engines of the profiles."""
+    with pytest.raises(testee.SettingsError, match='TRANSCRIBER_WEIGHTS_DIR'):
+        testee.Settings.from_environ(azure_environ(tmp_path, AZURE_PROFILE + PROFILE))
+
+
+@pytest.mark.parametrize('field', ['model', 'revision', 'precision'])
+def test_an_azure_profile_takes_no_model_settings(tmp_path: Path, field: str) -> None:
+    """A setting that would have no effect is refused instead of ignored."""
+    with pytest.raises(testee.SettingsError, match=f'takes no {field}'):
+        testee.load_profiles(write(tmp_path, f'{AZURE_PROFILE}{field} = "x"\n'), 'linux')

@@ -167,7 +167,10 @@ class AzureSpeechModel:
         if not complete:
             raise EngineServiceError('Azure Speech ended the recognition before it had all the audio')
 
-    def _write(self, stream: speechsdk.audio.PushAudioInputStream, waveform: Waveform, recognition: _Recognition) -> bool:
+    @staticmethod
+    def _write(
+        stream: speechsdk.audio.PushAudioInputStream, waveform: Waveform, recognition: _Recognition,
+    ) -> bool:
         """Send the audio as 16-bit samples, and return whether all of it was sent."""
         for start in range(0, waveform.size, CHUNK_SAMPLES):
             if recognition.ended.is_set():

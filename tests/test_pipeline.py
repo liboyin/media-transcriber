@@ -92,6 +92,13 @@ def test_run_pipeline_consumes_every_segment_before_serializing(
     assert consumed_at_serialization == [len(SEGMENTS)]
 
 
+def test_run_pipeline_keeps_the_phrases_of_a_model_that_does_not_hallucinate(decoding: FakeDecoding) -> None:
+    """The rejected phrases are Whisper's. A match must not discard a paid Azure transcript (M36)."""
+    model = FakeModel([Segment(0, 1, REJECTED_SUBSTRINGS[0])])
+    model.hallucinates = False
+    assert REJECTED_SUBSTRINGS[0] in testee.run_pipeline(Path('media.mp4'), lambda: model, 'zh').srt_text
+
+
 def test_run_pipeline_rejects_the_run_before_serializing(
     decoding: FakeDecoding, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

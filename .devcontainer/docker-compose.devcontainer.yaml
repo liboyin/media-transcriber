@@ -1,5 +1,5 @@
-# The dev container's Compose project, the only Compose file so far: the production CUDA
-# service is a later task, because the CUDA machine is not available yet (DESIGN decision M15).
+# The dev container's Compose project. It shares nothing with the production project in
+# docker-compose.yaml, whose name differs, so both can run on one Docker daemon.
 # It builds the Dockerfile's dev target, which installs the locked dev group through PYPI_PROXY
 # at build time.
 #

@@ -30,7 +30,7 @@ Goals:
 Non-goals for this version:
 
 - Re-transcribing over an existing SRT, or recording which engine produced an SRT (M9).
-- Azure Speech or any other cloud engine. Azure is a planned engine, which M33 adds after this version.
+- Azure Speech or any other cloud engine. M33 added Azure Speech after this version.
 - Automatic fallback from one engine or machine to another. A caller names a profile or takes the deployment's default.
 - Language auto-detection. The caller states the source language (M8).
 - Translation, diarization, word-level timestamps, and output formats other than SRT.
@@ -96,7 +96,7 @@ A valid submission returns 202 with the job's initial representation and identif
 
 ### 5.3 Engine profiles
 
-- Each deployment configures the profiles it offers and its default profile (M8). The configuration names each profile's engine, model and revision, precision and decoding settings.
+- Each deployment configures the profiles it offers and its default profile (M8). The configuration names each profile's engine and decoding settings, and for a Whisper engine also the model, its revision and the precision (M39).
 - `GET /profiles` lists the deployment's profiles, their settings and their supported languages, without touching the share or loading a model.
 - The service holds at most one resident model at a time. A job for another profile replaces the resident model (M8).
 - Initial engines are listed in section 8. Choosing each platform's default profile is a benchmark decision (M5).
@@ -105,7 +105,7 @@ A valid submission returns 202 with the job's initial representation and identif
 
 - The caller states the source language. The service does not detect it (M8).
 - Any well-formed BCP 47 tag is accepted if the profile's engine supports its language. There is no fixed whitelist like the source revision's four tags.
-- The engine adapter maps the tag to its own code. For Whisper engines that is the primary language subtag, so `zh-CN`, `zh-TW` and `zh` all become `zh`.
+- The engine adapter maps the tag to its own code. For Whisper engines that is the primary language subtag, so `zh-CN`, `zh-TW` and `zh` all become `zh`. Azure Speech supports exactly `en-US` and `zh-CN`, in any letter case (M39).
 - The job records both the requested tag and the code the engine received.
 
 ### 5.5 Processing a job
@@ -118,7 +118,7 @@ The worker processes one job at a time (M8). For each job it:
 4. Decodes the audio with ffmpeg into a mono 16 kHz float32 waveform, as at the source revision (`waveform_loader.py`). An empty waveform fails the job before any model work.
 5. Loads the profile's model if it is not resident.
 6. Transcribes the waveform, consuming every lazy segment before staging, as at the source revision.
-7. Applies the rejection policy: if any segment contains a known bad phrase, the whole run is rejected and no SRT is written. The policy comes from `rejection_policy.py` and applies to every engine.
+7. Applies the rejection policy: if any segment contains a known bad phrase, the whole run is rejected and no SRT is written. The policy comes from `rejection_policy.py` and applies to the Whisper engines only (M36).
 8. Serializes the segments to SRT and publishes the file (5.6). If no text is left, the job fails and no SRT is written (M35).
 
 The engine adapter returns timed segments in an engine-neutral form. SRT is an export of those segments, not the engine's output format.
@@ -155,13 +155,14 @@ These follow the collector's sections 5.8 to 5.10 (assumption A2):
 - A caller follows a job by reading `GET /jobs/{id}` at its own interval. There is no long polling and no push channel.
 - A job stays readable while it is `queued` or `running`, and for a retention period after it ends, assumed 7 days. The submission transaction deletes expired jobs.
 - A failure records the job, the path, the profile, the phase (`staging`, `model`, `decoding`, `transcription`, `rejection` or `publication`), a category and the raw message.
-- Categories are `missing` (the media file is gone), `decoding`, `rejected`, `empty` (no speech found), `model` (loading failed or the device is unavailable), `filesystem` and `internal`.
+- Categories are `missing` (the media file is gone), `decoding`, `rejected`, `empty` (no speech found), `model` (loading failed or the device is unavailable), `filesystem` and `internal`. A cloud engine adds `authentication` (it refused the credentials) and `service` (it failed or took too long).
 - A failure stays until the user clears it, or until a later job for the same path ends `done`.
 
 ### 5.9 Restart recovery
 
 - On startup, a job left `running` returns to `queued`. Because of the `NEVER` check, repeating a job that had already published its SRT is harmless.
-- On SIGTERM, the worker stops taking jobs. Inference that cannot be interrupted is abandoned when the shutdown grace ends, and recovery requeues it on the next start.
+- A job of Azure Speech is the exception (M33). If it was interrupted in its transcription or later, recovery fails it, because Azure may have charged for the audio. The user decides whether to submit it again.
+- On SIGTERM, the worker stops taking jobs. Inference that is still running when the shutdown grace ends is abandoned, and recovery handles the job on the next start. The worker asks Azure Speech to stop then.
 - An error that escapes the worker's handling of a job ends the process with a failure status, after a fixed pause, as in the collector's C53. Recovery counts interruptions and fails a job at the third, as in the collector's C59.
 - On the Mac, a supervisor restarts the process: launchd or an equivalent the builder chooses (assumption A4). In Docker, `restart: unless-stopped` does.
 - A Mac that sleeps or shuts down only delays queued jobs. The SQLite queue persists them.
@@ -182,7 +183,7 @@ These follow the collector's sections 5.8 to 5.10 (assumption A2):
 - whether the worker thread runs and has not failed
 - the worker's current activity, the job it serves, when the activity started, and when the worker last reported progress
 - the platform, the configured profiles, the resident model if any, and the engine library versions
-- whether the accelerator that each profile needs is available, such as a CUDA device or Metal
+- whether the accelerator that each profile needs is available, such as a CUDA device or Metal. For Azure Speech, it is whether the SDK loads and the credentials are set. No request goes to Azure
 
 A running thread is not proof of progress, because a thread blocked on a stalled share still runs. Health therefore follows the collector's C55 rule, not its older C43 rule (decision M17):
 
@@ -267,21 +268,22 @@ All engines sit behind one adapter interface (M3, M5). An adapter loads a model 
 |---|---|---|
 | MLX Whisper | Apple silicon, native | First version. The Mac engine (M13) |
 | faster-whisper | CUDA in Docker | First version. The CUDA engine, configured as at the source revision: `float32`, sequential (M13) |
-| Azure Speech | CPU in Docker, network | Planned by [T27](tasks/open/T27.md) (M33). Never a fallback |
+| Azure Speech | CPU in Docker, network | Its own deployment, with continuous recognition ([T27](tasks/closed/T27.md), M33). Never a fallback |
 | TensorRT-LLM, whisper.cpp | CUDA, both | Not chosen: too early to decide (M13). A later decision may add one as a benchmark candidate behind the same adapter interface |
 | WhisperKit | Apple | Out of scope: it is Swift and needs a process boundary |
 
 - The default model is full Whisper `large-v3` (D53 at the source revision). Turbo and distilled weights are different models. A profile that uses them names them, and results never present them as `large-v3`.
 - Within-file batching, such as faster-whisper's `BatchedInferencePipeline`, is a profile setting, measured as a separate profile.
-- MLX is installed only on macOS, and faster-whisper is installed only on Linux (M28). Where an engine library is not installed, its adapter is type-checked against narrow stubs and tested with fakes (M10, M28).
+- MLX is installed only on macOS (M28). faster-whisper and the Azure Speech SDK are optional extras, so each Linux image has only its own engine (M39). Where an engine library is not installed, its adapter is type-checked against narrow stubs and tested with fakes (M10, M28).
 
 ## 9. Deployment and development environment
 
 Service deployment:
 
 - **CUDA:** one Docker Compose service runs one process with the NVIDIA runtime and `restart: unless-stopped`. It has a bind mount of the staging share, and volumes for the database and the model weights.
+- **Azure:** one Docker Compose service on any CPU host, with the same restart policy, a bind mount of the staging share and its own database volume (M33). Its key and region come from the environment.
 - **Apple:** one native macOS process runs from a uv-managed environment, and a supervisor restarts it (assumption A4). The database and model weights are in configured local directories outside the share. Docker on the Mac cannot use Metal, so the Mac service MUST NOT run in a container.
-- Both are unauthenticated and LAN-only, as decision D5 at the source revision states. Neither is exposed to the public internet.
+- All are unauthenticated and LAN-only, as decision D5 at the source revision states. None is exposed to the public internet.
 - The SQLite database is never on the SMB share.
 - Model weights are downloaded once into the configured weights directory, which has the layout of a Hugging Face cache (M22). Neither the service nor a test downloads weights implicitly during a job.
 
@@ -289,7 +291,7 @@ Development environment (M10):
 
 - The default environment is the repository's devcontainer, as in `youtube-collector`. The gates run there. Its storage is development-only: no real staging share, no real model weights directory, no video library.
 - A **host check** is work that needs a real accelerator or real host data, run outside the devcontainer. A Mac host check runs on the user's Mac, and a CUDA host check runs on the CUDA machine (M15).
-- Host checks include the MLX and faster-whisper adapters' contract tests, every run of the service against the real share, every benchmark run, and every model download. Azure requests join them when Azure is added (M6).
+- Host checks include the MLX and faster-whisper adapters' contract tests, every run of the service against the real share, every benchmark run, every model download, and every request to Azure.
 - Each host check needs the user's authorization for that run, like the collector's runs against real YouTube. The authorization covers only the stated run.
 - An agent that finds itself outside the devcontainer stops and confirms with the user, unless the user has authorized that host check.
 
@@ -334,7 +336,7 @@ On 2026-12-07 the user chose to depend on the latest releases of `agent-workflow
 Adaptations for this project:
 
 - **Environment rule.** AGENTS adopts section 9's development environment and host checks (M10) in place of the collector's Docker-only rule.
-- **Real host data.** The staging share, the real model weights directory, the video library that holds the benchmark recordings, and later the Azure credentials. Agents never point a development or test run at them.
+- **Real host data.** The staging share, the real model weights directory, the video library that holds the benchmark recordings, and the Azure credentials. Agents never point a development or test run at them.
 - **Gates.** `scripts/run-gates.sh`, in the devcontainer. It runs the shared checks, ruff, mypy and the coverage gate at 90% under `pytest-xdist` ([T18](tasks/closed/T18.md)). Platform-only engine code is covered there through fakes, and its real behavior through the host checks.
 - **Isolation of tests.** No real models, accelerators or network. Engine adapters are tested against fakes. An optional contract test per real engine runs only as a host check.
 - **Benchmark evidence.** Historical benchmark evidence states its revision, machine, recording hashes and limitations, and does not certify current results. This follows WORKFLOW's rule on facts.
@@ -431,12 +433,13 @@ Decisions made by the user on 2026-12-26, for the `youtube-whisperer` coordinato
 
 | ID | Decision |
 |---|---|
-| M33 | Azure Speech is added now, as an engine in its own CPU deployment (ends M6's postponement, and extends M16). To name the Azure deployment is an explicit choice of Azure, so a job there needs no profile. Azure is still never a fallback, and the benchmark does not run it. The requirements of M22, M24 and M27 for weights and revisions apply to the Whisper engines only. An Azure job whose audio may have been sent is never requeued, which limits 5.9. [T27](tasks/open/T27.md). |
+| M33 | Azure Speech is added now, as an engine in its own CPU deployment (ends M6's postponement, and extends M16). To name the Azure deployment is an explicit choice of Azure, so a job there needs no profile. Azure is still never a fallback, and the benchmark does not run it. The requirements of M22, M24 and M27 for weights and revisions apply to the Whisper engines only. An Azure job whose audio may have been sent is never requeued, which limits 5.9. [T27](tasks/closed/T27.md). |
 | M34 | **Superseded by M37.** A caller MAY give a submission ID with a job. A second submission with the same ID and the same content returns the original job, and different content is refused. The coordinator uses it when an answer is lost, because a second job could bill Azure twice. This changes 5.1 for such jobs only. [T28](tasks/closed/T28.md). |
 | M35 | A transcription without text fails and publishes nothing, because an empty SRT looks like finished work. This changes 5.5. [T29](tasks/closed/T29.md). |
-| M36 | The rejected phrases of 5.5 step 7 apply to the Whisper engines only. They are hallucinations of Whisper, and a match would discard an Azure transcript that is already paid for. [T27](tasks/open/T27.md). |
+| M36 | The rejected phrases of 5.5 step 7 apply to the Whisper engines only. They are hallucinations of Whisper, and a match would discard an Azure transcript that is already paid for. [T27](tasks/closed/T27.md). |
 | M37 | A submission MAY carry a submission ID, which the service stores and shows on the job. It is a label and changes nothing else. After a lost answer, the coordinator finds its job by this ID and never sends it again. A repeat that returns the original job was dropped, because it is safe only while the job is retained. [T28](tasks/closed/T28.md). |
-| M38 | The engine name of Azure Speech is `azure-speech`. The coordinator checks it through `/health`. [T27](tasks/open/T27.md). |
+| M38 | The engine name of Azure Speech is `azure-speech`. The coordinator checks it through `/health`. [T27](tasks/closed/T27.md). |
+| M39 | Settles the details of M33, which the user approved on 2026-12-26. Azure Speech supports exactly `en-US` and `zh-CN`, in any letter case. The failure categories `authentication` and `service` are new. An Azure profile has no model, revision, precision or decoding settings. faster-whisper and the Speech SDK are optional extras, `cuda` and `azure`, and the development environment installs neither, which refines M28. Each job records whether it may be repeated, so a later change of the profiles cannot make a paid job repeatable. [T27](tasks/closed/T27.md). |
 
 ## 14. Open questions
 
@@ -462,9 +465,9 @@ This section records the modules as tasks build them. It describes the current c
 
 | Module | Responsibility | Task |
 |---|---|---|
-| `media_transcriber/engine.py` | `Segment`, `Profile`, and the `EngineAdapter` (including `library_version`) and `TranscriptionModel` protocols that every engine implements (section 8, M28) | T3, T20 |
+| `media_transcriber/engine.py` | `Segment`, `Profile`, and the `EngineAdapter` (including `library_version`) and `TranscriptionModel` protocols that every engine implements (section 8, M28). An adapter says whether a job may be repeated, and a model whether it hallucinates (M33, M36) | T3, T20, T27 |
 | `media_transcriber/audio.py` | Decoding with an ffmpeg child process into a mono 16 kHz float32 waveform (scaled in place), read in chunks with a checkpoint between them (5.5 step 4, M18). An owned `DecoderGroup` tracks running children for one runtime so shutdown can kill abandoned decoders without global state (5.9, M29) | T3, T7, T21 |
-| `media_transcriber/rejection.py` | Whole-run rejection of known bad phrases (5.5 step 7) | T3 |
+| `media_transcriber/rejection.py` | Whole-run rejection of known bad phrases of the Whisper engines (5.5 step 7, M36) | T3 |
 | `media_transcriber/srt.py` | SRT serialization with CRLF normalization, empty-line filtering, blank-segment skipping, and merging of consecutive identical cues (5.6, M19, M32) | T3, T19 |
 | `media_transcriber/pipeline.py` | `run_pipeline`: decoding (forwarding an optional `DecoderGroup`), the model load through a loader, transcription, rejection and serialization. It returns the text and the stage timings, and never touches staging. The worker and the benchmark share it (5.5, 7.3, M25, M29) | T3, T7, T21 |
 | `media_transcriber/staging.py` | Request path validation without filesystem access (rejecting `.srt` inputs), containment in the staging root through symlinks, the marker check, the `NEVER` preflight, and atomic SRT publication through `StagedFile` that never creates a directory. Where hard links are unsupported, publication renames after a check (5.1, 5.2, 5.6, 5.10, M18, M20, M21, M26) | T6, T12, T19 |
@@ -472,17 +475,18 @@ This section records the modules as tasks build them. It describes the current c
 | `media_transcriber/weights.py` | Offline lookup of a profile's 40-character commit-hash snapshot in the weights directory, which has the layout of a Hugging Face cache (section 9, M22, M27) | T4, T19 |
 | `media_transcriber/faster_whisper_adapter.py` | The faster-whisper adapter for Linux: CUDA, the profile's precision, sequential decoding with the library's defaults, lazy imports of faster-whisper and CTranslate2, `library_version`, and the `float32` baseline profile (section 8, M13, M28). It refuses a snapshot without `tokenizer.json`, which the library would fetch from the Hub | T4, T20 |
 | `media_transcriber/mlx_whisper_adapter.py` | The MLX Whisper adapter for macOS, `library_version`, and the `float16` baseline profile (section 8, M13, M23, M28). It loads through mlx-whisper's `ModelHolder`, which `transcribe` always reads, and imports MLX only when it loads or transcribes | T5, T20 |
-| `media_transcriber/store.py` | The SQLite store of jobs and failures: one connection per thread with configurable busy timeout, one `BEGIN IMMEDIATE` transaction per write, retention in the submission's transaction, supersession by a `done` job, and recovery with the interruption cap (5.7 to 5.9, M31) | T7, T21 |
+| `media_transcriber/azure_speech_adapter.py` | The Azure Speech adapter: the audio goes to the SDK from memory in chunks, through one continuous recognition that ends on every way out. The timeout is 1.5 times the audio, but at least 60 seconds. No text of the SDK leaves the module, because it can hold the key (section 8, M33, M39) | T27 |
+| `media_transcriber/store.py` | The SQLite store of jobs and failures: one connection per thread with configurable busy timeout, one `BEGIN IMMEDIATE` transaction per write, retention in the submission's transaction, supersession by a `done` job, and recovery with the interruption cap, which never repeats a paid job (5.7 to 5.9, M31, M33) | T7, T21, T27 |
 | `media_transcriber/worker.py` | The worker thread: the marker pause, one job at a time through staging and `run_pipeline`, resident-model reuse without `model` phase writes, stage timings from `PipelineResult`, failure categories, the fatal callback, and the activity and marker check that `/health` reads (5.3, 5.5, 5.8 to 5.11, M17, M18, M30) | T7, T21 |
-| `media_transcriber/config.py` | Settings from `TRANSCRIBER_`-prefixed environment variables (rejecting a database path inside the staging root), and the TOML profiles file (enforcing 40-character hex revisions and finite decoding floats) or the platform's baseline. The only module that reads the environment (5.3, M24, M27) | T8, T19 |
+| `media_transcriber/config.py` | Settings from `TRANSCRIBER_`-prefixed environment variables (rejecting a database path inside the staging root), and the TOML profiles file (enforcing 40-character hex revisions and finite decoding floats) or the platform's baseline. The credentials of Azure are required only with an Azure profile, and the weights directory only with a Whisper profile. The only module that reads the environment (5.3, M24, M27, M39) | T8, T19, T27 |
 | `media_transcriber/languages.py` | The syntactic BCP 47 check of a request's language (5.4) | T8 |
 | `media_transcriber/responses.py` | The response models that publish every field in the OpenAPI document (section 6) | T8 |
 | `media_transcriber/api.py` | The FastAPI app and the service's composition: every endpoint of section 6, package-metadata version, the lifespan that starts and stops the worker and bounded daemon database threads, an owned `DecoderGroup`, store calls on `api-db`, deduplicated short-timeout `/health` writability checks on `health-db`, adapter-reported library versions and startup accelerator checks, and the process exit after the worker fails (5.1, 5.3, 5.8, 5.9, 5.11, M28, M29, M31) | T8, T19, T20, T21 |
 | `media_transcriber/__main__.py` | `python3 -m media_transcriber [--help] [serve]`: CLI argument parsing, exit status 2 on `SettingsError`, and one uvicorn process (7.6, section 9, M32) | T8, T19 |
 
-Dataflow of one transcription: `run_pipeline` calls `decode_waveform`, then the loader, then the model's `transcribe`. It consumes every segment through `reject_bad_segments` and then calls `segments_to_srt`. ffmpeg runs as a subprocess, not through `ffmpeg-python`, because the decoder needs chunked reads and owns the child's lifecycle.
+Dataflow of one transcription: `run_pipeline` calls `decode_waveform`, then the loader, then the model's `transcribe`. It consumes every segment, through `reject_bad_segments` for a Whisper model, and then calls `segments_to_srt`. ffmpeg runs as a subprocess, not through `ffmpeg-python`, because the decoder needs chunked reads and owns the child's lifecycle.
 
-Each adapter reports its installed library version and whether its accelerator is available. faster-whisper asks CTranslate2 for a CUDA device (returning `False` off Linux), and MLX asks whether Metal is available (returning `False` off macOS). Each adapter imports its engine library lazily inside the methods that need it. It resolves weights through `resolve_weights` and passes the library only the local snapshot directory, because both libraries download when given a repository name. `stubs/` holds narrow type stubs for the engine libraries, which ship none.
+Each adapter reports its installed library version and whether its accelerator is available. faster-whisper asks CTranslate2 for a CUDA device (returning `False` off Linux), and MLX asks whether Metal is available (returning `False` off macOS). Azure Speech reports whether its SDK loads and has credentials. Each adapter imports its engine library lazily inside the methods that need it. A Whisper adapter resolves weights through `resolve_weights` and passes the library only the local snapshot directory, because both libraries download when given a repository name. `stubs/` holds narrow type stubs for the engine libraries, which ship none.
 
 Staging is separate from the pipeline. The worker calls `require_marker`, `resolve_job_paths` and `srt_exists` before the pipeline, and `publish_srt` after it. The marker check is the checkpoint of both decoding and publication. During decoding it runs at most once per interval, and during publication at every call.
 
@@ -490,6 +494,6 @@ The worker records each phase that runs in the store before entering it, skippin
 
 Before another profile loads, the worker drops the resident model and calls its adapter's `release`, which empties mlx-whisper's global `ModelHolder` (5.3). Every store error ends the worker, also one raised inside the loader, so a broken database never becomes a job failure. The worker publishes its activity and its last marker check as immutable values, which `/health` reads from another thread without touching the share.
 
-When the shutdown grace ends with a job still running, the API abandons the worker and kills running ffmpeg children in its `DecoderGroup`. The abandoned job records nothing more. It stops before its model load, before transcription, and before or during publication, so late inference never publishes. No decoder starts on that group after the kill, while other runtimes stay isolated (M29). Restart recovery repeats the job (5.9).
+When the shutdown grace ends with a job still running, the API abandons the worker and kills running ffmpeg children in its `DecoderGroup`. The abandoned job records nothing more. It stops before its model load, before transcription, and before or during publication, so late inference never publishes. No decoder starts on that group after the kill, while other runtimes stay isolated (M29). Abandonment also calls the resident model's `stop`, which ends a running Azure recognition. Restart recovery then repeats the job, or fails it if it was paid for (5.9).
 
 The API never touches the share. A submission is checked syntactically, stored on `api-db`, and the worker is woken. `/health` checks database writability on its own short-timeout `health-db` connection without stacking probes or blocking `api-db` reads (M31), and reads the worker's activity and marker check from memory. Its accelerator results come from one check per engine at startup.

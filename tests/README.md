@@ -45,7 +45,7 @@ Shared fixtures live in `conftest.py` files:
 **Limits of the guard.**
 
 - The guard covers Python code that uses the `socket` module.
-- It does not cover native code that opens its own sockets.
+- It does not cover native code that opens its own sockets. The fixture `azure_refusals` therefore refuses every import of the Azure Speech SDK, and removes inherited Azure settings. Use the fake SDK of the `azure_sdk` fixture.
 - It does not cover other child processes, such as ffmpeg or the shell scripts under test. Give these a fake or a loopback endpoint.
 
 ## Threads, servers and asynchronous work

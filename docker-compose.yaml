@@ -1,0 +1,62 @@
+# The production deployments that run in Docker. Each service is one deployment of the transcriber, with
+# its own image, database and port, and the coordinator names one for each job. The CUDA deployment is a
+# later task (T10), and the Mac deployment never runs in a container (DESIGN section 9). The dev
+# container has its own project (media-transcriber), so a command here never touches it.
+name: media-transcriber-service
+
+services:
+  azure:
+    build:
+      context: .
+      target: azure
+      additional_contexts:
+        # Shared apt/uv install scripts, pinned to a version tag. Set BUILD_COMMON_CONTEXT in
+        # .env to a local clone to build offline, or to test a change to the helpers before it
+        # is tagged.
+        build_common: "${BUILD_COMMON_CONTEXT:-https://github.com/liboyin/docker-build-common.git#v1.3.0}"
+      args:
+        # Optional caching proxies. Default to empty (direct internet); set in .env to use a proxy.
+        APT_PROXY: ${APT_PROXY:-}
+        PYPI_PROXY: ${PYPI_PROXY:-}
+    init: true
+    # One process serves the API and runs the worker thread; never add server workers.
+    command: ["python3", "-m", "media_transcriber"]
+    environment:
+      TRANSCRIBER_STAGING_DIR: /srv/staging
+      TRANSCRIBER_DATABASE: /var/lib/media-transcriber/transcriber.sqlite3
+      # Without this file, the service would offer the baseline of Linux, which needs CUDA.
+      TRANSCRIBER_PROFILES_FILE: /etc/media-transcriber/profiles.toml
+      # The service refuses to start without both. They default to empty here, so that a command for
+      # another service of this file does not need them.
+      TRANSCRIBER_AZURE_SPEECH_KEY: ${TRANSCRIBER_AZURE_SPEECH_KEY:-}
+      TRANSCRIBER_AZURE_SPEECH_REGION: ${TRANSCRIBER_AZURE_SPEECH_REGION:-}
+    configs:
+      - source: azure_profiles
+        target: /etc/media-transcriber/profiles.toml
+    # LAN-only and unauthenticated (DESIGN section 9): publish only on a trusted network.
+    ports:
+      - "${AZURE_HOST_PORT:-8003}:8000"
+    restart: unless-stopped
+    # Longer than uvicorn's 5 s for open requests plus the 30 s for the current job. A longer job is
+    # abandoned, and recovery fails it instead of paying for it again (DESIGN decision M33).
+    stop_grace_period: 45s
+    volumes:
+      # The staging share, which the host mounts. A missing directory is an error: Docker would otherwise
+      # create an empty one, and hide that the share is not mounted.
+      - type: bind
+        source: ${STAGING_DIR:?set STAGING_DIR in .env to the staging share on this host}
+        target: /srv/staging
+        bind:
+          create_host_path: false
+      # The jobs. Local Docker storage, never the share. `docker compose down -v` deletes it.
+      - azure_db:/var/lib/media-transcriber
+
+configs:
+  azure_profiles:
+    content: |
+      [[profiles]]
+      name = "azure-speech"
+      engine = "azure-speech"
+
+volumes:
+  azure_db:

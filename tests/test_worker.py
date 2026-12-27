@@ -17,7 +17,7 @@ from helpers import wait_until, write_constant_wav
 
 import media_transcriber.worker as testee
 from media_transcriber.audio import DecoderGroup, DecodingError, EmptyAudioError
-from media_transcriber.engine import Profile, Segment
+from media_transcriber.engine import EngineAuthenticationError, EngineServiceError, Profile, Segment
 from media_transcriber.pipeline import NoSpeechError, PipelineResult
 from media_transcriber.rejection import REJECTED_SUBSTRINGS, RejectedTranscriptionError
 from media_transcriber.staging import MARKER_NAME, MediaNotFoundError, PathOutsideRootError, StagingUnavailableError
@@ -162,6 +162,8 @@ def test_staging_stale_treats_no_check_as_stale_during_share_activities() -> Non
     (Phase.PUBLICATION, FileNotFoundError('no directory'), (Phase.PUBLICATION, Category.FILESYSTEM)),
     (Phase.PUBLICATION, FileExistsError('directory appeared'), (Phase.PUBLICATION, Category.FILESYSTEM)),
     (Phase.TRANSCRIPTION, RuntimeError('device lost'), (Phase.TRANSCRIPTION, Category.INTERNAL)),
+    (Phase.TRANSCRIPTION, EngineAuthenticationError('refused'), (Phase.TRANSCRIPTION, Category.AUTHENTICATION)),
+    (Phase.TRANSCRIPTION, EngineServiceError('quota'), (Phase.TRANSCRIPTION, Category.SERVICE)),
     (Phase.TRANSCRIPTION, OSError('engine I/O'), (Phase.TRANSCRIPTION, Category.INTERNAL)),
     (Phase.STAGING, ValueError('bad suffix'), (Phase.STAGING, Category.INTERNAL)),
 ])
@@ -816,6 +818,21 @@ def test_a_symlink_that_appears_at_the_srt_path_during_inference_is_refused(serv
     assert list(outside.iterdir()) == []
 
 
+def test_a_paid_job_that_ended_after_its_publication_is_never_repeated(service: Service) -> None:
+    """The process can end between the link and the final write. The next start sends no audio again (M33)."""
+    path = service.media()
+    job_id = str(service.store.submit(path=path, language='en-US', engine_language='en-US', profile=PROFILE.name,
+                                      retention_seconds=100.0, repeatable=False)['id'])
+    with patch.object(Store, 'finish_job', side_effect=sqlite3.OperationalError('the process ended here')), \
+            pytest.raises(sqlite3.OperationalError):
+        service.worker.step(service.store)
+    assert (service.root / 'video.srt').read_text() == SRT_TEXT
+    service.store.recover()
+    assert service.make_worker().step(service.store) is testee.Step.IDLE
+    assert len(service.model.calls) == 1
+    assert service.failure(job_id) == ('publication', 'internal')
+
+
 def test_an_abandoned_job_records_nothing(service: Service, caplog: pytest.LogCaptureFixture) -> None:
     """Inference that returns after abandonment publishes, records, and logs no failure (DESIGN 5.9)."""
     job_id = service.submit(service.media())
@@ -831,6 +848,7 @@ def test_an_abandoned_job_records_nothing(service: Service, caplog: pytest.LogCa
     assert service.store.list_failures() == []
     assert 'was abandoned at shutdown' in caplog.text
     assert 'failed in phase' not in caplog.text
+    assert service.model.stops == 1  # a cloud engine must not go on
 
 
 def test_abandoned_decoding_skips_post_abandonment_marker_check_and_failure_log(

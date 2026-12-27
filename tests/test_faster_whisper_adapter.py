@@ -1,19 +1,19 @@
-"""Tests for the faster-whisper adapter, with an autospec fake of the installed `WhisperModel`.
+"""Tests for the faster-whisper adapter, with fake `faster_whisper` and `ctranslate2` modules.
 
-The fake takes the real class's signatures, so a call that faster-whisper would reject fails here
-too. The constructor also takes `**model_kwargs`, which accepts any name, so the tests assert its
-exact arguments. The fake yields the library's own `Segment` dataclass, so the adapter reads the
-real field names.
+Only the CUDA image installs the library (M39). The fake model is an autospec of a class with the signatures of
+faster-whisper 1.2.1, so a call that the library would reject fails here too. Its constructor also takes
+`**model_kwargs`, which accepts any name, so the tests assert the exact arguments. A host check compares the
+adapter with the installed library (T2).
 """
 
 import importlib.metadata
 import subprocess
 import sys
+import types
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
-from unittest.mock import MagicMock, Mock, create_autospec
+from unittest.mock import MagicMock, create_autospec
 
 import numpy as np
 import pytest
@@ -31,21 +31,40 @@ def add_baseline_snapshot(weights_dir: Path) -> Path:
     return add_snapshot(weights_dir, testee.BASELINE_PROFILE.model, testee.BASELINE_PROFILE.revision, SNAPSHOT_FILES)
 
 
-def library_segment(start: float, end: float, text: str) -> Any:
-    """Build a faster-whisper segment with the given timing and text."""
-    transcribe_mod = pytest.importorskip('faster_whisper.transcribe')
-    return transcribe_mod.Segment(
-        id=0, seek=0, start=start, end=end, text=text, tokens=[], avg_logprob=0.0, compression_ratio=1.0,
-        no_speech_prob=0.0, words=None, temperature=0.0,
-    )
+@dataclass
+class LibrarySegment:
+    """The fields of `faster_whisper.transcribe.Segment` that the adapter reads."""
+
+    start: float
+    end: float
+    text: str
+
+
+class LibraryModel:
+    """The signatures of `faster_whisper.WhisperModel`, up to the last parameter that the adapter passes."""
+
+    def __init__(
+        self, model_size_or_path: str, device: str = 'auto', device_index: int | list[int] = 0,
+        compute_type: str = 'default', cpu_threads: int = 0, num_workers: int = 1, download_root: str | None = None,
+        local_files_only: bool = False, files: dict[str, object] | None = None, revision: str | None = None,
+        use_auth_token: str | bool | None = None, **model_kwargs: object,
+    ) -> None:
+        """Load nothing."""
+
+    def transcribe(
+        self, audio: object, language: str | None = None, task: str = 'transcribe',
+    ) -> tuple[Iterator[LibrarySegment], object]:
+        """Transcribe nothing."""
+        raise NotImplementedError
 
 
 @pytest.fixture
 def whisper_model(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    """Replace `faster_whisper.WhisperModel` with an autospec fake of the installed class, and return it."""
-    faster_whisper = pytest.importorskip('faster_whisper')
-    fake = create_autospec(faster_whisper.WhisperModel)
-    monkeypatch.setattr(faster_whisper, 'WhisperModel', fake)
+    """Provide a fake `faster_whisper` module, and return its model class."""
+    fake: MagicMock = create_autospec(LibraryModel)
+    module = types.ModuleType('faster_whisper')
+    module.WhisperModel = fake  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, 'faster_whisper', module)
     return fake
 
 
@@ -132,35 +151,25 @@ def test_load_fails_without_building_a_model_when_the_weights_are_missing(
 
 
 def test_load_refuses_a_snapshot_without_a_tokenizer_before_the_library_could_fetch_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, whisper_model: MagicMock,
 ) -> None:
-    """Without tokenizer.json, faster-whisper would fetch a tokenizer from the Hub, so the load stops first.
-
-    The library's real Python constructor runs, with native model loading and the remote tokenizer
-    lookup replaced by doubles, so a removed check shows up as a recorded remote call.
-    """
-    library = pytest.importorskip('faster_whisper.transcribe')
+    """Without tokenizer.json, faster-whisper would fetch a tokenizer from the Hub, so the load stops first."""
     snapshot = add_snapshot(tmp_path, testee.BASELINE_PROFILE.model, testee.BASELINE_PROFILE.revision,
                             ('config.json', 'model.bin'))
-    native = Mock(return_value=Mock(is_multilingual=True))
-    monkeypatch.setattr(library.ctranslate2.models, 'Whisper', native)
-    remote = Mock(side_effect=RuntimeError('remote tokenizer lookup intercepted'))
-    monkeypatch.setattr(library.tokenizers.Tokenizer, 'from_pretrained', remote)
 
     with pytest.raises(WeightsNotFoundError, match='tokenizer.json') as caught:
         testee.FasterWhisperAdapter(tmp_path).load(testee.BASELINE_PROFILE)
 
     assert str(snapshot) in str(caught.value)
-    remote.assert_not_called()
-    native.assert_not_called()
+    whisper_model.assert_not_called()
 
 
 def test_transcribe_passes_the_language_and_maps_segments_lazily(tmp_path: Path, whisper_model: MagicMock) -> None:
     """The library gets the waveform, the code and the task, and each segment converts only when consumed."""
-    produced: list[Any] = []
-    scripted = [library_segment(0.0, 1.5, ' hello'), library_segment(1.5, 3.0, 'world ')]
+    produced: list[LibrarySegment] = []
+    scripted = [LibrarySegment(0.0, 1.5, ' hello'), LibrarySegment(1.5, 3.0, 'world ')]
 
-    def library_segments() -> Iterator[Any]:
+    def library_segments() -> Iterator[LibrarySegment]:
         for segment in scripted:
             produced.append(segment)
             yield segment
@@ -178,6 +187,7 @@ def test_transcribe_passes_the_language_and_maps_segments_lazily(tmp_path: Path,
     assert next(segments) == Segment(0.0, 1.5, ' hello')
     assert len(produced) == 1
     assert list(segments) == [Segment(1.5, 3.0, 'world ')]
+    model.stop()  # nothing to stop: the work ends with the process (DESIGN 5.9)
 
 
 @pytest.mark.parametrize(('devices', 'available'), [(0, False), (1, True), (2, True)])
@@ -185,8 +195,9 @@ def test_accelerator_available_asks_ctranslate2_for_cuda_devices(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, devices: int, available: bool,
 ) -> None:
     """The accelerator is available when CTranslate2 sees at least one CUDA device."""
-    ctranslate2 = pytest.importorskip('ctranslate2')
-    monkeypatch.setattr(ctranslate2, 'get_cuda_device_count', lambda: devices)
+    ctranslate2 = types.ModuleType('ctranslate2')
+    ctranslate2.get_cuda_device_count = lambda: devices  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, 'ctranslate2', ctranslate2)
     assert testee.FasterWhisperAdapter(tmp_path).accelerator_available() is available
 
 

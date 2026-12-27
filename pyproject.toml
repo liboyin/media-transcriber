@@ -12,13 +12,18 @@ authors = [
 ]
 dependencies = [
   "fastapi>=0.163.2",
-  "faster-whisper>=1.2.1 ; sys_platform == 'linux'",
   "huggingface-hub>=2.4.0",
   "mlx-whisper>=0.4.3 ; sys_platform == 'darwin'",
   "numpy>=2.5.5",
   "pathlib-extensions",
   "uvicorn>=0.54.0",
 ]
+
+# Each Linux image installs the engine of its deployment only (DESIGN M39). The development environment installs
+# neither engine, and its tests use fakes. MLX needs no extra, because its marker already limits it to the Mac.
+[project.optional-dependencies]
+azure = ["azure-cognitiveservices-speech>=1.53.2"]
+cuda = ["faster-whisper>=1.2.1"]
 
 [dependency-groups]
 dev = [

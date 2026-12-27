@@ -37,13 +37,14 @@ The sections below add what is specific to this project. Each one is a heading, 
 ## Tests
 
 - No test reaches a model hub or another external service, through any client.
-- No test loads a real model or uses an accelerator. Engine adapters are tested against fakes.
+- No test loads a real model or the Azure Speech SDK, or uses an accelerator. Engine adapters are tested against fakes.
 - A test MAY run ffmpeg only on synthetic audio that the test creates.
 - Each test's own SQLite database stays in a test-owned temporary directory.
 - These high-impact invariants need mutation evidence:
   - The staging share loses no file: publication is atomic under the `NEVER` overwrite policy, and every path resolves inside the staging root.
   - A job is acknowledged only after its state is durable: the SQLite queue transactions, retention deletes and restart recovery.
   - The worker owns and stops its ffmpeg child processes and its loaded model.
+  - Audio that may have reached Azure is never sent again without a new job, and the Azure key never leaves the process except to Azure.
 
 ## Review
 
@@ -54,13 +55,13 @@ Every formal review uses Codex as the reviewer. The main harness can change, so 
 
 ## Safety
 
-- Real host data is the staging share, the model weights directory, and the video library that holds the benchmark recordings. Azure credentials join it when Azure is added.
+- Real host data is the staging share, the model weights directory, the video library that holds the benchmark recordings, and the credentials of Azure Speech.
 - NEVER write, move or rename anything in the video library. A benchmark run only reads its recordings.
 - The devcontainer mounts no host data. Do not add a mount that reaches it.
 - Never read a `.env` file. `.env` is git-ignored, so do not commit it.
 
 **Actions that need the user's explicit authorization.**
 
-- Each host check, as [DESIGN section 9](DESIGN.md#9-deployment-and-development-environment) defines it. Examples are a run of the service against the real share, a benchmark run, a model download and an engine contract test on real hardware.
+- Each host check, as [DESIGN section 9](DESIGN.md#9-deployment-and-development-environment) defines it. Examples are a run of the service against the real share, a benchmark run, a model download and an engine contract test on real hardware. Each run against Azure Speech is one too, because Azure bills it.
 
 A host check runs outside the devcontainer's isolation. It can write into the share that the user's library workflow depends on, and a model download uses the network and large amounts of disk.

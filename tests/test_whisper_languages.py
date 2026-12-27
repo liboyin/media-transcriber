@@ -5,10 +5,9 @@ import pytest
 import media_transcriber.whisper_languages as testee
 
 
-def test_whisper_languages_match_the_installed_faster_whisper() -> None:
-    """The table lists exactly the codes that the installed faster-whisper accepts."""
-    tokenizer = pytest.importorskip('faster_whisper.tokenizer')
-    assert testee.WHISPER_LANGUAGES == frozenset(tokenizer._LANGUAGE_CODES)
+def test_whisper_languages_is_the_complete_table() -> None:
+    """Whisper has 100 codes. The host check of the CUDA image compares them with the installed library (T2)."""
+    assert len(testee.WHISPER_LANGUAGES) == 100
 
 
 @pytest.mark.parametrize(('tag', 'code'), [

@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 CONFTEST = Path(__file__).resolve().parents[1] / 'conftest.py'
-NETWORK_GUARD = CONFTEST.with_name('network_guard.py')
+HELPERS = [CONFTEST.with_name(name) for name in ('network_guard.py', 'fake_azure_speech.py')]
 
 
 def load_conftest():
@@ -21,13 +21,14 @@ def load_conftest():
 
 
 def run_nested(tmp_path, source):
-    """Run one test file with copies of the shared conftest and the guard it imports, in an owned process.
+    """Run one test file with copies of the shared conftest and the helpers it imports, in an owned process.
 
     Returns:
         The process's exit status and its combined output.
     """
     shutil.copy2(CONFTEST, tmp_path / 'conftest.py')
-    shutil.copy2(NETWORK_GUARD, tmp_path / 'network_guard.py')
+    for helper in HELPERS:
+        shutil.copy2(helper, tmp_path / helper.name)
     (tmp_path / 'test_nested.py').write_text(source, encoding='utf-8')
     done = subprocess.run(
         [sys.executable, '-m', 'pytest', 'test_nested.py', '--no-cov', '-q', '-p', 'no:cacheprovider',
@@ -360,3 +361,24 @@ def test_get(loopback_server):
         assert response.read() == b'hello'
 ''')
     assert status == 0, output
+
+
+def test_a_swallowed_import_of_the_azure_sdk_fails_teardown(tmp_path):
+    """The adapter treats a failed import as an absent SDK, so the record decides. Inherited settings are gone."""
+    status, output = run_nested(tmp_path, '''
+import os
+
+
+os.environ['TRANSCRIBER_AZURE_SPEECH_KEY'] = 'synthetic'
+
+
+def test_swallow():
+    assert 'TRANSCRIBER_AZURE_SPEECH_KEY' not in os.environ
+    try:
+        import azure.cognitiveservices.speech
+    except ImportError:
+        pass
+''')
+    assert status == 1, output
+    assert 'ERROR at teardown of test_swallow' in output and '1 passed' in output
+    assert "The test tried to import the real Azure SDK: ['azure']" in output

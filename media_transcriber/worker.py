@@ -258,7 +258,7 @@ class Worker:
         self._resident: tuple[str, str, TranscriptionModel] | None = None
         """The resident profile's name, its engine, and its loaded model."""
         self._resident_name: str | None = None
-        """The resident profile's name alone, for readers on other threads. Of these, only `abandon` touches the model."""
+        """The resident profile's name alone, for other threads. Of those, only `abandon` touches the model."""
         self._staging_check: StagingCheck | None = None
         now = monotonic()
         self._activity = Activity(ActivityName.IDLE, None, now, now)

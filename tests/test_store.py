@@ -395,6 +395,29 @@ def test_recover_fails_a_job_at_its_third_interruption_in_its_phase(store: teste
     assert store.next_job() is None
 
 
+@pytest.mark.parametrize('repeatable', [True, False])
+@pytest.mark.parametrize('phase', list(testee.Phase))
+def test_recover_repeats_a_paid_job_only_if_no_audio_can_have_left(
+    store: testee.Store, phase: testee.Phase, repeatable: bool,
+) -> None:
+    """From the transcription on, the engine can have billed a job that is not repeatable (M33)."""
+    job_id = str(store.submit(path='v.mp4', language='en-US', engine_language='en-US', profile='p',
+                              retention_seconds=RETENTION, repeatable=repeatable)['id'])
+    store.start_job(job_id)
+    store.set_phase(job_id, phase)
+    store.recover()
+    job = store.get_job(job_id)
+    assert job is not None
+    if repeatable or phase in ('staging', 'decoding', 'model'):
+        assert (job['state'], job['failure']) == ('queued', None)
+        return
+    failure = job['failure']
+    assert isinstance(failure, dict)
+    assert (job['state'], failure['phase'], failure['category']) == ('failed', phase, 'internal')
+    assert 'can have charged' in str(failure['message'])
+    assert ('SRT can be on the share' in str(failure['message'])) is (phase == 'publication')
+
+
 def test_recover_leaves_queued_and_finished_jobs_alone(store: testee.Store) -> None:
     """Only running jobs count an interruption."""
     queued, done = submit(store)['id'], submit(store)['id']
@@ -446,8 +469,8 @@ def test_a_failed_rollback_keeps_the_original_error_and_replaces_the_connection(
     deny_once(store, 'ROLLBACK')
     with pytest.raises(ValueError, match='body'), store._write() as connection:
         connection.execute(
-            "INSERT INTO jobs (id, path, language, engine_language, profile, state, created_at, updated_at)"
-            " VALUES ('uncommitted', 'p', 'en', 'en', 'p', 'queued', 0, 0)"
+            "INSERT INTO jobs (id, path, language, engine_language, profile, repeatable, state, created_at, updated_at)"
+            " VALUES ('uncommitted', 'p', 'en', 'en', 'p', 1, 'queued', 0, 0)"
         )
         raise ValueError('body')
     assert 'replacing the database connection' in caplog.text

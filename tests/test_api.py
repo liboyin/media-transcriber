@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 import pytest
 from conftest import ProcessExits, ThreadOwner
+from fake_azure_speech import FakeSpeechSdk
 from fake_engine import FakeAdapter, FakeModel
 from fastapi.testclient import TestClient
 from helpers import wait_until as poll_until
@@ -28,7 +29,7 @@ from helpers import write_constant_wav
 
 import media_transcriber.api as testee
 import media_transcriber.store as store_module
-from media_transcriber import faster_whisper_adapter, mlx_whisper_adapter
+from media_transcriber import azure_speech_adapter, faster_whisper_adapter, mlx_whisper_adapter
 from media_transcriber.audio import DecodingStoppedError, decode_waveform
 from media_transcriber.config import ProfileSet, Settings
 from media_transcriber.engine import Profile, Segment
@@ -259,6 +260,92 @@ def test_profiles_of_an_engine_without_adapter_list_no_languages(harness: Harnes
     for running in run_api(harness):
         [listed] = running.client.get('/profiles').json()['profiles']
         assert (listed['name'], listed['languages']) == ('orphan', [])
+
+
+# Azure Speech
+
+
+AZURE_KEY = 'synthetic-key-0123'
+
+
+@pytest.fixture
+def azure_api(harness: Harness, azure_sdk: FakeSpeechSdk) -> Iterator[Api]:
+    """Provide a running Azure deployment: the real composition and adapter, on a fake SDK."""
+    profile = Profile(name='azure-speech', engine=azure_speech_adapter.ENGINE)
+    harness.settings = replace(
+        harness.settings, profiles=ProfileSet({profile.name: profile}, profile.name), weights_dir=None,
+        azure=azure_speech_adapter.AzureCredentials(AZURE_KEY, 'nowhere'),
+    )
+    fakes = harness.components
+    harness.components = lambda settings: replace(  # type: ignore[method-assign]
+        fakes(settings), adapters=testee.default_components(settings).adapters,
+    )
+    for running in run_api(harness):
+        running.wait_for_first_check()
+        yield running
+
+
+def test_an_azure_deployment_transcribes_through_the_same_endpoints(
+    azure_api: Api, azure_sdk: FakeSpeechSdk,
+) -> None:
+    """The caller names no profile, and sees which engine runs. The model fields are null."""
+    azure_sdk.results = [(0, 20_000_000, 'Hello.')]
+    [profile] = azure_api.client.get('/profiles').json()['profiles']
+    assert profile == {
+        'name': 'azure-speech', 'engine': 'azure-speech', 'model': None, 'revision': None, 'precision': None,
+        'decoding': {}, 'default': True, 'languages': ['en-US', 'zh-CN'],
+    }
+    status, health = azure_api.health()
+    assert (status, [engine['name'] for engine in health['engines']]) == (200, ['azure-speech'])
+    done = azure_api.finished(azure_api.submit(azure_api.harness.media(), language='en-us')['id'])
+    assert (done['state'], done['engine_language']) == ('done', 'en-US')
+    assert (azure_api.harness.root / 'video.srt').read_text() == '1\n00:00:00,000 --> 00:00:02,000\nHello.\n'
+    refused = azure_api.client.post('/jobs', json={'path': 'other.wav', 'language': 'en'})
+    assert refused.status_code == 422
+
+
+def test_an_interrupted_azure_job_fails_on_the_next_start(azure_api: Api, azure_sdk: FakeSpeechSdk) -> None:
+    """The submission saved that the engine bills each run, so recovery does not send the audio again (M33)."""
+    entered, release = threading.Event(), threading.Event()
+
+    def hold(recognizer: object) -> None:
+        entered.set()
+        release.wait(WAIT_SECONDS)
+
+    azure_sdk.on_start = hold
+    job = azure_api.submit(azure_api.harness.media(), language='en-US')
+    try:
+        assert entered.wait(WAIT_SECONDS)
+        with closing(Store(azure_api.harness.settings.database, time.time)) as store:
+            store.recover()  # what a new process does first
+            recovered = store.get_job(job['id'])
+    finally:
+        release.set()
+    assert recovered is not None and recovered['state'] == 'failed'
+    assert 'can have charged' in str(recovered['failure'])
+
+
+@pytest.mark.parametrize(('code', 'category'), [
+    ('AuthenticationFailure', 'authentication'), ('ServiceError', 'service'),
+])
+def test_the_azure_key_appears_nowhere(
+    azure_api: Api, azure_sdk: FakeSpeechSdk, caplog: pytest.LogCaptureFixture, code: str, category: str,
+) -> None:
+    """The SDK repeats the key in its events and errors. No response, log line or database file does (M33)."""
+    azure_sdk.error_code, azure_sdk.error_details = code, f'refused {AZURE_KEY}'
+    azure_sdk.stop_error = RuntimeError(f'closing {AZURE_KEY}')
+    with caplog.at_level(logging.DEBUG):
+        by_event = azure_api.finished(azure_api.submit(azure_api.harness.media('a.wav'), language='en-US')['id'])
+        azure_sdk.start_error = RuntimeError(f'starting {AZURE_KEY}')
+        by_error = azure_api.finished(azure_api.submit(azure_api.harness.media('b.wav'), language='en-US')['id'])
+    assert (by_event['failure']['phase'], by_event['failure']['category']) == ('transcription', category)
+    assert (by_error['failure']['phase'], by_error['failure']['category']) == ('transcription', 'service')
+    paths = ('/jobs', '/failures', '/profiles', '/health', '/openapi.json')
+    pages = [azure_api.client.get(path).text for path in paths]
+    assert azure_sdk.keys == {AZURE_KEY}  # the fake did get it
+    assert not any(AZURE_KEY in page for page in (*pages, caplog.text))
+    databases = list(azure_api.harness.tmp_path.glob('db.sqlite3*'))
+    assert databases and not any(AZURE_KEY.encode() in path.read_bytes() for path in databases)
 
 
 # Failures
@@ -533,11 +620,14 @@ def test_no_request_touches_the_share(harness: Harness, monkeypatch: pytest.Monk
 # Composition
 
 
-def test_default_components_offer_both_engines_on_the_weights_directory(harness: Harness) -> None:
+def test_default_components_offer_each_engine_that_the_settings_allow(harness: Harness) -> None:
     """The real composition has an adapter for each engine, each reading the configured weights directory."""
-    adapters = testee.default_components(harness.settings).adapters
+    adapters = dict(testee.default_components(harness.settings).adapters)
+    assert adapters.pop(azure_speech_adapter.ENGINE).repeatable is False
     assert sorted(adapters) == [faster_whisper_adapter.ENGINE, mlx_whisper_adapter.ENGINE]
     assert all(adapter.weights_dir == harness.settings.weights_dir for adapter in adapters.values())  # type: ignore[attr-defined]
+    without_weights = testee.default_components(replace(harness.settings, weights_dir=None)).adapters
+    assert list(without_weights) == [azure_speech_adapter.ENGINE]
     app = testee.create_app(harness.settings, harness.components)
     assert app.version == importlib.metadata.version('media-transcriber')
 

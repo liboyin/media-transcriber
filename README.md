@@ -1,6 +1,6 @@
 # media-transcriber
 
-Transcribe media on a shared staging area into SRT subtitles, as a LAN-only HTTP service on an Apple M-series Mac or an NVIDIA CUDA machine, and benchmark the Whisper engines that do it.
+Transcribe media on a shared staging area into SRT subtitles, as a LAN-only HTTP service, and benchmark the Whisper engines that do it. A deployment runs on an Apple M-series Mac, on an NVIDIA CUDA machine, or on any Docker host through Azure Speech.
 
 - [DESIGN.md](DESIGN.md) owns the requirements and the design.
 - [tasks/TODO.md](tasks/TODO.md) owns the outstanding work.
@@ -10,7 +10,8 @@ Transcribe media on a shared staging area into SRT subtitles, as a LAN-only HTTP
 
 - The governance framework, the devcontainer and the gates are in place ([T1](tasks/closed/T1.md), [T16](tasks/closed/T16.md), [T17](tasks/closed/T17.md), [T18](tasks/closed/T18.md), [T22](tasks/closed/T22.md), [T25](tasks/closed/T25.md)).
 - The engine interface, the transcription pipeline ([T3](tasks/closed/T3.md)), the staging layer ([T6](tasks/closed/T6.md)), and the platform-scoped faster-whisper ([T4](tasks/closed/T4.md), [T20](tasks/closed/T20.md)) and MLX Whisper ([T5](tasks/closed/T5.md)) adapters exist.
-- The job store and the worker ([T7](tasks/closed/T7.md), [T21](tasks/closed/T21.md), [T23](tasks/closed/T23.md)), the HTTP API with its entry point ([T8](tasks/closed/T8.md), [T21](tasks/closed/T21.md), [T23](tasks/closed/T23.md), [T28](tasks/closed/T28.md), [T29](tasks/closed/T29.md)), and input-validation and CLI hardening ([T19](tasks/closed/T19.md)) exist. The service has not yet run against the real share or a real accelerator, and no deployment exists yet. [tasks/TODO.md](tasks/TODO.md) gives the order of the work.
+- The Azure Speech adapter exists, with its image and Compose service ([T27](tasks/closed/T27.md)). Neither has been built or run against Azure yet.
+- The job store and the worker ([T7](tasks/closed/T7.md), [T21](tasks/closed/T21.md), [T23](tasks/closed/T23.md)), the HTTP API with its entry point ([T8](tasks/closed/T8.md), [T21](tasks/closed/T21.md), [T23](tasks/closed/T23.md), [T28](tasks/closed/T28.md), [T29](tasks/closed/T29.md)), and input-validation and CLI hardening ([T19](tasks/closed/T19.md)) exist. The service has not yet run against the real share or a real accelerator. [tasks/TODO.md](tasks/TODO.md) gives the order of the work.
 - The CUDA machine is not available yet (DESIGN decision M15).
 
 ## Security / trust model
@@ -28,7 +29,7 @@ Open the repository in VS Code and reopen it in the Dev Container (`.devcontaine
 - If `PYPI_PROXY` is set, every PyPI package is fetched through it.
 - The image is Ubuntu 26.04 with its distro Python 3.14. It also contains ffmpeg, uv, git, curl and the standalone Docker Compose CLI (`docker-compose`).
 - The build fails if `uv.lock` no longer matches `pyproject.toml`.
-- The production CUDA image is a later task, [T10](tasks/open/T10.md).
+- The production images are separate stages of the Dockerfile. The [Azure deployment](#the-azure-deployment) has one, and the CUDA image is a later task, [T10](tasks/open/T10.md).
 
 **The creation hook.** The hook installs no Python packages. It does these steps:
 
@@ -58,7 +59,8 @@ The service reads its settings from the environment when it starts. An empty var
 |---|---|---|
 | `TRANSCRIBER_STAGING_DIR` | The staging root, which holds the marker `.media-transcriber-root` | required |
 | `TRANSCRIBER_DATABASE` | The SQLite file. Its parent directory must exist, and it must lie outside `TRANSCRIBER_STAGING_DIR` and never on the share | required |
-| `TRANSCRIBER_WEIGHTS_DIR` | The weights directory, laid out as a Hugging Face cache (DESIGN M22) | required |
+| `TRANSCRIBER_WEIGHTS_DIR` | The weights directory, laid out as a Hugging Face cache (DESIGN M22) | required with a Whisper profile |
+| `TRANSCRIBER_AZURE_SPEECH_KEY`, `TRANSCRIBER_AZURE_SPEECH_REGION` | The key and the region of an Azure Speech resource | required with an Azure profile |
 | `TRANSCRIBER_PROFILES_FILE` | The TOML file of engine profiles | the platform's baseline profile |
 | `TRANSCRIBER_HOST` | The address that the server binds | `0.0.0.0` |
 | `TRANSCRIBER_PORT` | The TCP port | `8000` |
@@ -78,6 +80,8 @@ revision = "49e6aa286ad60c14352c404340ded53710378a11"
 precision = "float16"
 ```
 
+An Azure profile has only a `name` and the engine `azure-speech`. It supports exactly `en-US` and `zh-CN`.
+
 The service never downloads weights. Download each profile's model and revision into the weights directory on the host first, with `hf download <model> --revision <revision> --cache-dir <weights>`. A download is a host check (DESIGN section 9).
 
 These values are implementation defaults, not settings:
@@ -86,7 +90,8 @@ These values are implementation defaults, not settings:
 - The worker checks the marker every 30 seconds while idle, every 5 seconds while paused, and at most every 10 seconds during decoding.
 - A failed worker ends the process with status 1 after 60 seconds, for the supervisor to restart it.
 - uvicorn gives open requests 5 seconds after SIGTERM.
-- Recovery fails a job at its third interruption.
+- Recovery fails a job at its third interruption. It fails an Azure job at the first one if the transcription had begun, because Azure may have charged for it.
+- An Azure recognition may take 1.5 times the duration of the audio, but at least 60 seconds.
 
 ## Running the service
 
@@ -105,11 +110,33 @@ TRANSCRIBER_WEIGHTS_DIR=/path/to/weights python3 -m media_transcriber
 - `/health` returns 503 until the worker's first marker check, and while the marker is missing.
 - The CUDA deployment is [T10](tasks/open/T10.md), and the Mac deployment is [T11](tasks/open/T11.md).
 
+### The Azure deployment
+
+`docker-compose.yaml` runs the service `azure` on any Linux host with Docker, without a GPU. It needs Docker Compose 2.23.1 or later, because the profiles are written in the Compose file. Azure bills every transcription.
+
+1. Mount the staging share on the host.
+2. Put these variables into `.env` beside the Compose file:
+
+   | Variable | Meaning | Default |
+   |---|---|---|
+   | `STAGING_DIR` | The staging share on the host | required |
+   | `TRANSCRIBER_AZURE_SPEECH_KEY`, `TRANSCRIBER_AZURE_SPEECH_REGION` | The credentials | required |
+   | `AZURE_HOST_PORT` | The port on the host | `8003` |
+
+3. Run `docker compose up -d --build azure`.
+4. Read `http://<host>:8003/health`. It shows the engine `azure-speech`, and it is healthy once the service sees the marker of the share. It does not test the key.
+
+- The container's user has the ID 1000 and must be able to write to the share.
+- The key stays in `.env` and in the container's environment. Do not commit `.env`.
+- If the service stops during a transcription, the job fails with a message that Azure may have charged for it. Look for the SRT on the share before you submit the file again.
+- `docker compose down -v` deletes the job records.
+
 ## Updating dependencies
 
 The [Python guide](.agents/languages/python.md#updating-dependencies) owns the shared `scripts/update-dependencies.sh` workflow for `pyproject.toml` and `uv.lock`.
 
-- `faster-whisper` is a runtime dependency only on Linux (`sys_platform == 'linux'`, [T20](tasks/closed/T20.md)), and `mlx-whisper` is a runtime dependency only on macOS (`sys_platform == 'darwin'`, [T5](tasks/closed/T5.md#dependency-measurement)). Each platform installs only its own engine stack while keeping `huggingface-hub` for offline cache resolution.
+- `faster-whisper` is the extra `cuda` and the Azure Speech SDK is the extra `azure`, so each image installs its own engine only (DESIGN M39). The dev container installs neither.
+- `mlx-whisper` is a runtime dependency only on macOS (`sys_platform == 'darwin'`, [T5](tasks/closed/T5.md#dependency-measurement)). Every installation keeps `huggingface-hub` for offline cache resolution.
 - The update script resolves directly against PyPI unless you configure another index in `uv`, and then syncs the container's `/opt/venv` with `uv sync --locked`.
 - After an update, review `git diff uv.lock`, run the gates under [Testing](#testing), commit `pyproject.toml` and `uv.lock` together, and rebuild the image to deploy the new lock.
 

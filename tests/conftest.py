@@ -1,12 +1,15 @@
 """Fixtures that guard every test against external connections and process exits, and own its threads and servers."""
 
+import importlib.abc
 import os
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from http.server import ThreadingHTTPServer
 
 import network_guard
 import pytest
+from fake_azure_speech import FakeSpeechSdk
 
 JOIN_SECONDS = 10.0
 
@@ -90,6 +93,53 @@ def process_exits() -> Iterator[ProcessExits]:
             f'The test tried to end the test process with statuses {attempts}. Give the code under test a fake '
             'exit; if the attempt is deliberate, take it with process_exits.take().'
         )
+
+
+class AzureRefusals(importlib.abc.MetaPathFinder):
+    """Refuses the import of the real Azure SDK, whose native code the network guard cannot stop."""
+
+    def __init__(self) -> None:
+        """Start with none."""
+        self._names: list[str] = []
+
+    def find_spec(self, name: str, path: object, target: object = None) -> None:
+        """Record and refuse an import of the SDK, and leave every other import alone.
+
+        Raises:
+            ImportError: For the SDK.
+        """
+        if name.partition('.')[0] == 'azure':
+            self._names.append(name)
+            raise ImportError(f'A test tried to import {name}')
+
+    def take(self) -> list[str]:
+        """Return the refused imports and forget them, for a test that makes one on purpose."""
+        names, self._names[:] = self._names[:], []
+        return names
+
+
+@pytest.fixture(autouse=True)
+def azure_refusals() -> Iterator[AzureRefusals]:
+    """Keep the real Azure SDK and inherited Azure settings out of each test, because a recognition costs money."""
+    refusals = AzureRefusals()
+    with pytest.MonkeyPatch.context() as patch:
+        for name in [name for name in os.environ if name.startswith('TRANSCRIBER_AZURE_')]:
+            patch.delenv(name)
+        patch.setattr(sys, 'meta_path', [refusals, *sys.meta_path])
+        yield refusals
+        attempts = refusals.take()
+        assert not attempts, (
+            f'The test tried to import the real Azure SDK: {attempts}. Use the azure_sdk fixture; if the attempt is '
+            'deliberate, take it with azure_refusals.take().'
+        )
+
+
+@pytest.fixture
+def azure_sdk(monkeypatch: pytest.MonkeyPatch) -> FakeSpeechSdk:
+    """Provide a fake Azure SDK that `import` finds."""
+    sdk = FakeSpeechSdk()
+    sdk.install(monkeypatch)
+    return sdk
 
 
 class ThreadOwner:

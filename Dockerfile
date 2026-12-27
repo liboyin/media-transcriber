@@ -1,8 +1,10 @@
 # Stages: `base` holds what the application needs at run time; `build` adds git and uv and builds
-# the locked venv; and `dev` continues from `build` with the locked dev group and an editable
-# project for the dev container (selected in .devcontainer/docker-compose.devcontainer.yaml).
-# The CUDA runtime stage for the production service is a later task, because the CUDA machine
-# is not available yet (DESIGN decision M15). Every PyPI package, dev tools included, is
+# the locked venv without an engine; `azure-build` adds the Azure Speech SDK to it, and `azure` is the
+# lean image of the Azure deployment (selected in docker-compose.yaml); and `dev` continues from
+# `build` with the locked dev group and an editable project for the dev container (selected in
+# .devcontainer/docker-compose.devcontainer.yaml). Each production image installs the engine of its
+# deployment only (DESIGN decision M39). The CUDA stage is a later task, because the CUDA machine is
+# not available yet (DESIGN decision M15). Every PyPI package, dev tools included, is
 # installed here through PYPI_PROXY when it is set, so creating the dev container needs no PyPI
 # access. This follows youtube-collector's build design. Ubuntu 26.04's distro python3 is
 # Python 3.14 (DESIGN assumption A3). Base images are pinned by tag for readability and by
@@ -56,7 +58,7 @@ ARG PYPI_PROXY
 
 # git fetches git dependencies, such as pathlib-extensions, and
 # the review tools and their tests run it in the dev container. It and uv are build and
-# development tools, so the future runtime stage leaves them out.
+# development tools, so the production stages leave them out.
 RUN --mount=type=bind,from=build_common,target=/build-common \
     /build-common/apt_install.sh git
 
@@ -78,11 +80,25 @@ RUN --mount=type=bind,from=build_common,target=/build-common \
     /build-common/uv_install.sh /opt/venv --no-emit-project
 
 # Copy the rest of the source and install the project itself as a regular package, so that
-# the future runtime stage can copy this venv without the source tree or uv. `dev` replaces it
+# a production stage can copy a venv without the source tree or uv. `dev` replaces it
 # with an editable install.
 COPY --chown=ubuntu . .
 RUN --mount=type=bind,from=build_common,target=/build-common \
     /build-common/uv_install.sh /opt/venv --no-editable
+
+FROM build AS azure-build
+
+ARG PYPI_PROXY
+
+RUN --mount=type=bind,from=build_common,target=/build-common \
+    /build-common/uv_install.sh /opt/venv --no-editable --extra azure
+
+FROM base AS azure
+
+# Same path and interpreter as in `azure-build`, so the copied venv works unchanged. Root owns it in
+# this stage: the service only reads it.
+COPY --from=azure-build /opt/venv /opt/venv
+USER ubuntu
 
 FROM build AS dev
 
