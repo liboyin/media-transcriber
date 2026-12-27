@@ -49,8 +49,8 @@ from media_transcriber.staging import (
 from media_transcriber.store import Category, Durations, JobResult, NewFailure, Outcome, Phase, QueuedJob, Store
 
 __all__ = [
-    'Activity', 'ActivityName', 'StagingCheck', 'Step', 'UnknownProfileError', 'Worker', 'failure_for',
-    'staging_stale',
+    'Activity', 'ActivityName', 'ProfileChangedError', 'StagingCheck', 'Step', 'UnknownProfileError', 'Worker',
+    'failure_for', 'staging_stale',
 ]
 
 logger = logging.getLogger(__name__)
@@ -139,6 +139,10 @@ class Step(enum.Enum):
 
 class UnknownProfileError(LookupError):
     """A queued job names a profile or an engine that the deployment no longer configures."""
+
+
+class ProfileChangedError(ValueError):
+    """A queued job's profile moved between a local and a paid engine, which only a new submission may choose (M33)."""
 
 
 class _Abandoned(Exception):
@@ -300,7 +304,7 @@ class Worker:
         self._wakeup.set()
 
     def abandon(self) -> None:
-        """Give up the current job after the shutdown grace, so that restart recovery repeats it (DESIGN 5.9).
+        """Give up the current job after the shutdown grace, and leave it to restart recovery (DESIGN 5.9).
 
         The worker stops taking jobs and records nothing more for the current one, which stays
         `running`. It stops before its model load, before transcription, and before or during
@@ -398,7 +402,7 @@ class Worker:
                                failure.message)
                 result = JobResult(None, failure, durations=run.durations(self._monotonic()))
         if self._abandoned.is_set():
-            logger.warning('Job %s was abandoned at shutdown; restart recovery will repeat it', job.id)
+            logger.warning('Job %s was abandoned at shutdown; restart recovery decides whether to repeat it', job.id)
             return
         assert result is not None
         store.finish_job(job.id, result)
@@ -453,13 +457,19 @@ class Worker:
         loads, the worker drops every reference to the resident model and asks its adapter to
         release what it holds, so two models never coexist. A failed load leaves no model resident.
 
+        A profile can name another engine since the submission. A job never moves between a local and a
+        paid engine that way, because only its caller may choose to pay, and its row says whether to repeat it.
+
         Raises:
             UnknownProfileError: If the deployment no longer configures the job's profile or its engine.
+            ProfileChangedError: If the profile's engine differs from the job's in whether it may repeat a job.
             Exception: Whatever the adapter raises while loading.
         """
         self._require_not_abandoned()
         resident = self._resident
-        loaded = resident is None or resident[0] != run.job.profile
+        # A resident engine that does not fit the job goes the same way as a new profile, which refuses it.
+        loaded = (resident is None or resident[0] != run.job.profile
+                  or self._adapters[resident[1]].repeatable != run.job.repeatable)
         if loaded:
             self._enter(store, run, Phase.MODEL, ActivityName.LOADING)
             self._require_not_abandoned()  # again: the phase write can wait on SQLite through a shutdown
@@ -469,6 +479,9 @@ class Worker:
             adapter = self._adapters.get(profile.engine)
             if adapter is None:
                 raise UnknownProfileError(f'The deployment has no adapter for the engine {profile.engine!r}')
+            if adapter.repeatable != run.job.repeatable:
+                raise ProfileChangedError(f'The profile {profile.name!r} has another engine since the job was '
+                                          f'submitted, now {profile.engine!r}; submit the file again to use it')
             resident = None  # this frame must not keep the old model alive during the load
             self._release_resident()
             logger.info('Loading the model of profile %s', profile.name)

@@ -136,6 +136,8 @@ PROFILE = (
     (PROFILE.replace('"float32"', '""'), '`precision`'),
     (PROFILE.replace('"float32"', '32'), '`precision`'),
     (PROFILE.replace('faster-whisper', 'whisper.cpp'), 'unknown engine'),
+    (PROFILE.replace('"faster-whisper"', '["azure-speech"]'), '`engine`'),
+    (PROFILE.replace('"faster-whisper"', '{ name = "azure-speech" }'), '`engine`'),
     (PROFILE.replace(REV_A, 'main'), '40-character lowercase hex commit hash'),
     (PROFILE.replace(REV_A, 'A' * 40), '40-character lowercase hex commit hash'),
     (PROFILE.replace(REV_A, '../outside'), '40-character lowercase hex commit hash'),

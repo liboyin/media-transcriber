@@ -4,10 +4,18 @@ import pytest
 
 import media_transcriber.whisper_languages as testee
 
+FASTER_WHISPER_CODES = """
+af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw he hi hr ht hu
+hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt
+ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi yi yo zh yue
+""".split()
+"""`_LANGUAGE_CODES` of faster-whisper 1.2.1, copied from its `tokenizer.py` in the library's order."""
 
-def test_whisper_languages_is_the_complete_table() -> None:
-    """Whisper has 100 codes. The host check of the CUDA image compares them with the installed library (T2)."""
-    assert len(testee.WHISPER_LANGUAGES) == 100
+
+def test_whisper_languages_match_faster_whisper() -> None:
+    """The table lists exactly the library's codes. A host check compares them with the installed one (T2)."""
+    assert len(FASTER_WHISPER_CODES) == 100
+    assert testee.WHISPER_LANGUAGES == frozenset(FASTER_WHISPER_CODES)
 
 
 @pytest.mark.parametrize(('tag', 'code'), [

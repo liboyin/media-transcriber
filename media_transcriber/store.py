@@ -146,12 +146,14 @@ class QueuedJob:
         path: The media path relative to the staging root, as `validate_request_path` normalized it.
         engine_language: The language code that the engine receives.
         profile: The name of the profile to run.
+        repeatable: Whether the engine that the job was submitted for allows a repeat (M33).
     """
 
     id: str
     path: str
     engine_language: str
     profile: str
+    repeatable: bool
 
 
 _SCHEMA = """
@@ -416,9 +418,12 @@ class Store:
         """Return the oldest queued job, or None when nothing is queued."""
         with self._read() as connection:
             row = connection.execute(
-                "SELECT id, path, engine_language, profile FROM jobs WHERE state = 'queued' ORDER BY seq LIMIT 1",
+                'SELECT id, path, engine_language, profile, repeatable FROM jobs'
+                " WHERE state = 'queued' ORDER BY seq LIMIT 1",
             ).fetchone()
-        return None if row is None else QueuedJob(row['id'], row['path'], row['engine_language'], row['profile'])
+        if row is None:
+            return None
+        return QueuedJob(row['id'], row['path'], row['engine_language'], row['profile'], bool(row['repeatable']))
 
     def start_job(self, job_id: str) -> None:
         """Mark a queued job as running in the phase `staging`, and record its queue wait.

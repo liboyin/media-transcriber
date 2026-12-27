@@ -230,9 +230,9 @@ def test_next_job_returns_the_oldest_queued_job(store: testee.Store) -> None:
     """The queue is first in, first out, and skips jobs that are not queued."""
     assert store.next_job() is None
     first, second = submit(store, 'one.mp4'), submit(store, 'two.mp4')
-    assert store.next_job() == testee.QueuedJob(str(first['id']), 'one.mp4', 'zh', 'p')
+    assert store.next_job() == testee.QueuedJob(str(first['id']), 'one.mp4', 'zh', 'p', True)
     store.start_job(str(first['id']))
-    assert store.next_job() == testee.QueuedJob(str(second['id']), 'two.mp4', 'zh', 'p')
+    assert store.next_job() == testee.QueuedJob(str(second['id']), 'two.mp4', 'zh', 'p', True)
 
 
 def test_start_job_records_the_start_the_phase_and_the_queue_wait(store: testee.Store, clock: Clock) -> None:

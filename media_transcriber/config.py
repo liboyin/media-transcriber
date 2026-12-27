@@ -1,6 +1,6 @@
 """Service settings from the environment, and the deployment's profiles (DESIGN 5.3, section 9, M24).
 
-This is the only module that reads the environment. Every other component takes explicit
+This is the only module that reads settings from the environment. Every other component takes explicit
 parameters, so tests never depend on the process environment.
 """
 
@@ -107,12 +107,14 @@ def _profile(path: Path, index: int, table: object) -> Profile:
     unknown = set(table) - _PROFILE_KEYS
     if unknown:
         raise SettingsError(f'{where} has unknown keys: {sorted(unknown)}')
-    if table.get('engine') in WHISPER_ENGINES or table.get('engine') not in ENGINES:
-        required = ['name', 'engine', *_MODEL_FIELDS]
-    else:
+    engine = table.get('engine')
+    # An array or a table has no hash, so the type comes before the lookup. The loop below names a wrong type.
+    if isinstance(engine, str) and engine in ENGINES - WHISPER_ENGINES:
         required = ['name', 'engine']
         if surplus := sorted(set(table) & set(_MODEL_FIELDS)):
             raise SettingsError(f'{where} is for a cloud engine, which takes no {", ".join(surplus)}')
+    else:
+        required = ['name', 'engine', *_MODEL_FIELDS]
     values = {}
     for name in required:
         value = table.get(name)

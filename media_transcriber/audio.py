@@ -5,6 +5,7 @@ ffmpeg runs as a child process and writes signed 16-bit PCM to a pipe, as `youtu
 worker can check the staging marker between them (DESIGN 5.11, M18).
 """
 
+import os
 import subprocess
 import threading
 from collections.abc import Callable
@@ -54,6 +55,7 @@ class DecoderGroup:
                 raise DecodingStoppedError(f'The decoder group is closed; not decoding {path}')
             process = subprocess.Popen(
                 _ffmpeg_command(path), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=_ffmpeg_environment(),
             )
             self._running.add(process)
         return process
@@ -115,6 +117,11 @@ def _ffmpeg_command(path: Path) -> list[str]:
         '-i', f'file:{path.absolute()}',
         '-vn', '-f', 's16le', '-acodec', 'pcm_s16le', '-ac', '1', '-ar', str(SAMPLE_RATE), 'pipe:1',
     ]
+
+
+def _ffmpeg_environment() -> dict[str, str]:
+    """Return this process's environment without the service's own settings, because they can hold the Azure key."""
+    return {name: value for name, value in os.environ.items() if not name.startswith('TRANSCRIBER_')}
 
 
 def _drain(stream: IO[bytes], tail: bytearray) -> None:

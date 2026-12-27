@@ -821,6 +821,7 @@ def test_a_symlink_that_appears_at_the_srt_path_during_inference_is_refused(serv
 def test_a_paid_job_that_ended_after_its_publication_is_never_repeated(service: Service) -> None:
     """The process can end between the link and the final write. The next start sends no audio again (M33)."""
     path = service.media()
+    service.adapter.repeatable = False
     job_id = str(service.store.submit(path=path, language='en-US', engine_language='en-US', profile=PROFILE.name,
                                       retention_seconds=100.0, repeatable=False)['id'])
     with patch.object(Store, 'finish_job', side_effect=sqlite3.OperationalError('the process ended here')), \
@@ -831,6 +832,34 @@ def test_a_paid_job_that_ended_after_its_publication_is_never_repeated(service: 
     assert service.make_worker().step(service.store) is testee.Step.IDLE
     assert len(service.model.calls) == 1
     assert service.failure(job_id) == ('publication', 'internal')
+
+
+@pytest.mark.parametrize('submitted_repeatable', [True, False])
+@pytest.mark.parametrize('resident', [True, False])
+def test_a_job_never_moves_between_a_local_and_a_paid_engine(
+    service: Service, resident: bool, submitted_repeatable: bool,
+) -> None:
+    """A profile that names another engine since the submission runs only new jobs (M33).
+
+    Otherwise a local job would send its audio to a paid engine that its caller never chose, and recovery
+    would send it again.
+    """
+    def submit(name: str, repeatable: bool) -> str:
+        return str(service.store.submit(path=service.media(name), language='en-US', engine_language='en',
+                                        profile=PROFILE.name, retention_seconds=100.0, repeatable=repeatable)['id'])
+
+    service.adapter.repeatable = not submitted_repeatable
+    if resident:  # another job already loaded the model of the changed profile
+        fitting = submit('fitting.wav', not submitted_repeatable)
+        service.worker.step(service.store)
+        assert service.job(fitting)['state'] == 'done'
+    changed = submit('changed.wav', submitted_repeatable)
+
+    service.worker.step(service.store)
+
+    assert service.failure(changed) == ('model', 'model')
+    assert len(service.model.calls) == len(service.adapter.loads) == int(resident)
+    assert not (service.root / 'changed.srt').exists()
 
 
 def test_an_abandoned_job_records_nothing(service: Service, caplog: pytest.LogCaptureFixture) -> None:
@@ -846,7 +875,7 @@ def test_an_abandoned_job_records_nothing(service: Service, caplog: pytest.LogCa
     assert job['phase'] == 'transcription'  # it never entered publication
     assert (job['state'], job['failure']) == ('running', None)
     assert service.store.list_failures() == []
-    assert 'was abandoned at shutdown' in caplog.text
+    assert 'was abandoned at shutdown; restart recovery decides whether to repeat it' in caplog.text
     assert 'failed in phase' not in caplog.text
     assert service.model.stops == 1  # a cloud engine must not go on
 
