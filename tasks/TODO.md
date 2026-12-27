@@ -10,8 +10,7 @@ This file holds the recommended order, the constraints that several tasks share,
 
 The tasks below combine the remaining initial backlog from [T1](closed/T1.md) with the findings and proposals of the [2026-12-25 project review](../project-reviews.md#2026-12-25--whole-repository-review-290ed66).
 
-1. [T11](open/T11.md): the Mac deployment with launchd.
-2. [T9](open/T9.md): the benchmark and comparison subcommands. The coordinator does not need them.
+1. [T9](open/T9.md): the benchmark and comparison subcommands. The coordinator does not need them.
 
 These tasks are outside the sequence:
 
@@ -28,7 +27,6 @@ A host check needs a Docker daemon, a real accelerator or real host data, and ru
 - [T2](open/T2.md) — Low. Host checks.
 - [T9](open/T9.md) — Medium. Benchmark command and result sets.
 - [T10](open/T10.md) — Medium, blocked on the CUDA machine. Production CUDA image and Compose service.
-- [T11](open/T11.md) — Medium. Mac deployment with launchd.
 - [T26](open/T26.md) — Low, deferred until after T9. Reusable host-only contract-test smoke script.
 
 ## Deferred findings

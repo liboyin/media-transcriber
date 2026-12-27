@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The launchd agent of the Mac deployment. README ("The Mac deployment") has the command that fills in
+     __REPO__, __HOME__ and __STAGING__ and writes the result to ~/Library/LaunchAgents. launchd expands
+     neither ~ nor a variable, so every path here must be absolute. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>media-transcriber</string>
+    <!-- The interpreter itself, not `uv run`: launchd must send SIGTERM to the service, and a start must
+         neither need the network nor change the environment. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>__REPO__/.venv/bin/python3</string>
+        <string>-m</string>
+        <string>media_transcriber</string>
+        <string>serve</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- launchd's own PATH has no Homebrew, where ffmpeg is. -->
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/bin:/bin</string>
+        <!-- The service never downloads weights. This makes the libraries refuse it too. -->
+        <key>HF_HUB_OFFLINE</key>
+        <string>1</string>
+        <key>TRANSCRIBER_STAGING_DIR</key>
+        <string>__STAGING__</string>
+        <key>TRANSCRIBER_DATABASE</key>
+        <string>__HOME__/.local/share/media-transcriber/transcriber.sqlite3</string>
+        <key>TRANSCRIBER_WEIGHTS_DIR</key>
+        <string>__HOME__/.local/share/media-transcriber/weights</string>
+        <key>TRANSCRIBER_PORT</key>
+        <string>8000</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- Restart after every exit, as `restart: unless-stopped` does in Docker (DESIGN 5.9). -->
+    <key>KeepAlive</key>
+    <true/>
+    <!-- At most one start in 30 seconds, so that an invalid setting does not fill the log. -->
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <!-- Longer than the longest orderly shutdown: 5 s for open requests, 30 s for the current job, 5 s to
+         abandon it, and 10 s for the database threads. Recovery repeats an abandoned job. -->
+    <key>ExitTimeOut</key>
+    <integer>60</integer>
+    <!-- Without a type, launchd throttles the CPU and the disk of a job. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/media-transcriber.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/media-transcriber.log</string>
+</dict>
+</plist>

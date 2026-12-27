@@ -109,7 +109,49 @@ TRANSCRIBER_WEIGHTS_DIR=/path/to/weights python3 -m media_transcriber
 - Never run it against the real share from the devcontainer. A run against the real share is a host check.
 - FastAPI publishes the request and response schemas at `/docs`.
 - `/health` returns 503 until the worker's first marker check, and while the marker is missing.
-- The CUDA deployment is [T10](tasks/open/T10.md), and the Mac deployment is [T11](tasks/open/T11.md).
+- The CUDA deployment is a later task, [T10](tasks/open/T10.md).
+
+### The Mac deployment
+
+launchd runs the service as an agent of the logged-in user, from `deploy/media-transcriber.plist`. It starts at login, and again after every exit. It needs an Apple silicon Mac with macOS 15 or newer, `uv`, and Homebrew's `ffmpeg`.
+
+**Install it.** Use a checkout of its own, outside `Documents`, `Desktop` and `Downloads`, which macOS protects.
+
+1. Mount the staging share, and add it to the login items, so that it is mounted again after a restart.
+2. In the checkout, create the environment and the directories, and download the weights once (3.1 GB):
+
+   ```sh
+   uv sync --locked --no-dev
+   mkdir -p ~/.local/share/media-transcriber/weights ~/Library/LaunchAgents ~/Library/Logs
+   .venv/bin/hf download mlx-community/whisper-large-v3-mlx \
+     --revision 49e6aa286ad60c14352c404340ded53710378a11 --cache-dir ~/.local/share/media-transcriber/weights
+   ```
+
+3. Write the agent's file, with the staging root on this Mac in the first line:
+
+   ```sh
+   STAGING=/Volumes/share/staging
+   sed -e "s|__REPO__|$PWD|" -e "s|__HOME__|$HOME|" -e "s|__STAGING__|$STAGING|" \
+     deploy/media-transcriber.plist > ~/Library/LaunchAgents/media-transcriber.plist
+   plutil -lint ~/Library/LaunchAgents/media-transcriber.plist
+   ```
+
+4. Start it: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/media-transcriber.plist`.
+5. macOS can ask whether Python may access files on a network volume. Allow it. Until then, the service cannot read the share.
+6. Read `http://<host>:8000/health`. It is healthy once the service sees the marker of the share.
+
+**Stop or update it.**
+
+- `launchctl bootout gui/$(id -u)/media-transcriber` stops it until the next login. Delete the file in `~/Library/LaunchAgents` to remove it for good.
+- A stop can take a minute. `launchctl print gui/$(id -u)/media-transcriber` fails once the service is gone, and only then can it start again.
+- To update, stop it, run `git pull` and `uv sync --locked --no-dev`, repeat step 3 if the file in `deploy/` changed, and start it.
+- An update of Python can make macOS ask for the network volume again.
+
+**Know its limits.**
+
+- The log is `~/Library/Logs/media-transcriber.log`. Nothing rotates it.
+- The service does not run while nobody is logged in, or while the Mac sleeps. Queued jobs wait.
+- An invalid setting ends the service at once. launchd then tries again every 30 seconds, and the log names the setting.
 
 ### The Azure deployment
 
