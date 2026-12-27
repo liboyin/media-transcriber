@@ -11,8 +11,8 @@ Transcribe media on a shared staging area into SRT subtitles, as a LAN-only HTTP
 - The governance framework, the devcontainer and the gates are in place ([T1](tasks/closed/T1.md), [T16](tasks/closed/T16.md), [T17](tasks/closed/T17.md), [T18](tasks/closed/T18.md), [T22](tasks/closed/T22.md), [T25](tasks/closed/T25.md)).
 - The engine interface, the transcription pipeline ([T3](tasks/closed/T3.md)), the staging layer ([T6](tasks/closed/T6.md)), and the platform-scoped faster-whisper ([T4](tasks/closed/T4.md), [T20](tasks/closed/T20.md)) and MLX Whisper ([T5](tasks/closed/T5.md)) adapters exist.
 - The Azure Speech adapter exists, with its image and Compose service ([T27](tasks/closed/T27.md)). Neither has been built or run against Azure yet.
-- The Mac deployment with launchd exists ([T11](tasks/closed/T11.md)). Its [checks on the Mac](tasks/open/T2.md#service) are open.
-- The job store and the worker ([T7](tasks/closed/T7.md), [T21](tasks/closed/T21.md), [T23](tasks/closed/T23.md)), the HTTP API with its entry point ([T8](tasks/closed/T8.md), [T21](tasks/closed/T21.md), [T23](tasks/closed/T23.md), [T28](tasks/closed/T28.md), [T29](tasks/closed/T29.md)), and input-validation and CLI hardening ([T19](tasks/closed/T19.md)) exist. The service has not yet run against the real share or a real accelerator. [tasks/TODO.md](tasks/TODO.md) gives the order of the work.
+- The Mac deployment with launchd exists ([T11](tasks/closed/T11.md)). It [passed its checks on the Mac](tasks/closed/T11.md#host-checks), and [T30](tasks/open/T30.md) has the two that remain.
+- The job store and the worker ([T7](tasks/closed/T7.md), [T21](tasks/closed/T21.md), [T23](tasks/closed/T23.md)), the HTTP API with its entry point ([T8](tasks/closed/T8.md), [T21](tasks/closed/T21.md), [T23](tasks/closed/T23.md), [T28](tasks/closed/T28.md), [T29](tasks/closed/T29.md)), and input-validation and CLI hardening ([T19](tasks/closed/T19.md)) exist. The service has run against the real share and Metal on the Mac only. [tasks/TODO.md](tasks/TODO.md) gives the order of the work.
 - The CUDA machine is not available yet (DESIGN decision M15).
 
 ## Security / trust model
@@ -143,7 +143,11 @@ launchd runs the service as an agent of the logged-in user, from `deploy/media-t
    ```
 
 4. Start it: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/media-transcriber.plist`.
-5. macOS can ask whether Python may access files on a network volume. Allow it. Until then, the service cannot read the share.
+5. macOS can ask two questions about `python3.14`, also after the next restart. Allow both:
+
+   - **Files on a network volume:** without it, the service cannot read the share. macOS can also allow this by itself and only show a notification.
+   - **Incoming network connections:** without it, the firewall can keep other machines from the service.
+
 6. Read `http://<host>:8000/health`. It is healthy once the service sees the marker of the share.
 
 **Stop or update it.**

@@ -16,6 +16,7 @@ These tasks are outside the sequence:
 
 - T2 collects host checks as tasks land.
 - T10 waits for the CUDA machine (DESIGN M15).
+- T30 waits for the user, who runs it on the Mac.
 - T26 is deferred until after T9 lands.
 
 ## Shared constraints
@@ -28,6 +29,7 @@ A host check needs a Docker daemon, a real accelerator or real host data, and ru
 - [T9](open/T9.md) — Medium. Benchmark command and result sets.
 - [T10](open/T10.md) — Medium, blocked on the CUDA machine. Production CUDA image and Compose service.
 - [T26](open/T26.md) — Low, deferred until after T9. Reusable host-only contract-test smoke script.
+- [T30](open/T30.md) — Low. Remaining checks of the Mac deployment.
 
 ## Deferred findings
 
