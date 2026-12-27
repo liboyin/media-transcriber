@@ -91,7 +91,7 @@ These values are implementation defaults, not settings:
 - A failed worker ends the process with status 1 after 60 seconds, for the supervisor to restart it.
 - uvicorn gives open requests 5 seconds after SIGTERM.
 - Recovery fails a job at its third interruption. It fails an Azure job at the first one if the transcription had begun, because Azure may have charged for it.
-- If a profile name moves between a Whisper engine and Azure, its queued jobs fail. Submit those files again.
+- If a profile name moves between a Whisper engine and Azure, its queued jobs fail, except for a file that already has an SRT. Submit the failed files again.
 - An Azure recognition may take 1.5 times the duration of the audio, but at least 60 seconds.
 
 ## Running the service

@@ -65,17 +65,19 @@ def test_decode_waveform_scales_16_bit_samples_exactly(tmp_path: Path, children:
 def test_ffmpeg_gets_no_setting_of_the_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The settings hold the Azure key, which must not reach another process (M33). The rest is inherited."""
     ffmpeg = tmp_path / 'ffmpeg'
-    ffmpeg.write_text(f'#!/bin/sh\n/usr/bin/env > {tmp_path}/environment\nprintf "\\001\\000"\n')
+    # The child reports only these two facts, because the rest of the environment can hold real secrets.
+    ffmpeg.write_text(
+        f'#!/bin/sh\necho "${{TRANSCRIBER_AZURE_SPEECH_KEY-unset}} ${{INHERITED-unset}}" > {tmp_path}/seen\n'
+        'printf "\\001\\000"\n',
+    )
     ffmpeg.chmod(0o700)
     monkeypatch.setenv('PATH', str(tmp_path))
     monkeypatch.setenv('TRANSCRIBER_AZURE_SPEECH_KEY', 'synthetic-key')
+    monkeypatch.setenv('INHERITED', 'inherited')
 
     assert testee.decode_waveform(tmp_path / 'unused.wav').size == 1
 
-    environment = (tmp_path / 'environment').read_text()
-    assert f'PATH={tmp_path}\n' in environment
-    assert 'TRANSCRIBER_' not in environment
-    assert 'synthetic-key' not in environment
+    assert (tmp_path / 'seen').read_text() == 'unset inherited\n'
 
 
 def test_decode_waveform_downmixes_and_resamples(tmp_path: Path) -> None:
